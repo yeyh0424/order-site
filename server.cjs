@@ -1,0 +1,509 @@
+/* 老葉牛肉麵 点餐系统 — 零依赖 Node 服务器
+ * 每请求直读 index.html（ORDER_SOURCE 可覆写指向任意开发原件），缺失/半截回退站内快照。
+ * 环境变量：ORDER_PORT(8810) ORDER_PUBLIC_ORIGIN ORDER_SOURCE ORDER_RUNTIME
+ */
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
+const { SHOP, MENU_VERSION, CATEGORIES, ITEMS, menuForDay } = require('./menu-data.cjs');
+const dbm = require('./lib/db.cjs');
+
+const PORT = Number(process.env.ORDER_PORT || 8810);
+const PUBLIC_ORIGIN = process.env.ORDER_PUBLIC_ORIGIN || 'https://order.zzurvanaes.info';
+const SOURCE = process.env.ORDER_SOURCE || path.join(__dirname, 'index.html');
+const RUNTIME = process.env.ORDER_RUNTIME || path.join(__dirname, 'runtime');
+const SNAPSHOT = path.join(__dirname, 'index.html');
+const VERSION = '1.7.0';
+const VEG_ID = 'v01';
+const VEG_DEFAULT = ITEMS.find(i => i.id === VEG_ID).price;
+
+const db = dbm.openDb(RUNTIME);
+
+/* ── 管理员：首启生成随机密码写 runtime/initial-admin.txt，scrypt 存库 ── */
+function scryptHash(pw, salt) {
+  return crypto.scryptSync(pw, salt, 32).toString('hex');
+}
+if (!dbm.getSetting(db, 'admin_hash')) {
+  const pw = crypto.randomBytes(9).toString('base64url');
+  const salt = crypto.randomBytes(16).toString('hex');
+  dbm.setSetting(db, 'admin_salt', salt);
+  dbm.setSetting(db, 'admin_hash', scryptHash(pw, salt));
+  fs.writeFileSync(path.join(RUNTIME, 'initial-admin.txt'),
+    `点餐系统管理员初始密码\n帐号: admin\n密码: ${pw}\n生成时间: ${new Date().toISOString()}\n`, 'utf8');
+  console.log('[order] 初始管理员密码已写入 runtime/initial-admin.txt');
+}
+if (!dbm.getSetting(db, 'secret')) dbm.setSetting(db, 'secret', crypto.randomBytes(32).toString('hex'));
+const SECRET = dbm.getSetting(db, 'secret');
+
+function now() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return {
+    iso: d.toISOString(),
+    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    weekday: d.getDay(),
+  };
+}
+function sign(payload) {
+  return crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+}
+function makeToken(hours = 12) {
+  const payload = Buffer.from(JSON.stringify({ exp: Date.now() + hours * 3600e3 })).toString('base64url');
+  return `${payload}.${sign(payload)}`;
+}
+function checkToken(tok) {
+  if (!tok || typeof tok !== 'string') return false;
+  const [payload, sig] = tok.split('.');
+  if (!payload || !sig) return false;
+  const expect = sign(payload);
+  if (sig.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return false;
+  try { return JSON.parse(Buffer.from(payload, 'base64url').toString()).exp > Date.now(); } catch { return false; }
+}
+function cookieTok(req) {
+  const m = (req.headers.cookie || '').match(/(?:^|;\s*)order_sid=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function isAdmin(req) { return checkToken(cookieTok(req)); }
+
+/* IP 锁定：10 次失败锁 15 分钟；订单限流 30/分钟 */
+const fails = new Map();
+const orderHits = new Map();
+function ipOf(req) {
+  return (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+}
+function locked(ip) {
+  const f = fails.get(ip);
+  if (f && f.until > Date.now()) return true;
+  if (f && f.until > 0 && f.until <= Date.now()) fails.delete(ip);
+  return false;
+}
+function noteFail(ip) {
+  const f = fails.get(ip) || { n: 0, until: 0 };
+  f.n++;
+  if (f.n >= 10) { f.until = Date.now() + 15 * 60e3; f.n = 0; }
+  fails.set(ip, f);
+}
+function rateLimited(ip) {
+  const t = Date.now();
+  const arr = (orderHits.get(ip) || []).filter(x => t - x < 60e3);
+  arr.push(t); orderHits.set(ip, arr);
+  return arr.length > 30;
+}
+
+/* ── 工具 ── */
+function send(res, code, body, headers = {}) {
+  const h = { 'Cache-Control': 'no-store', ...headers };
+  res.writeHead(code, h);
+  res.end(body);
+}
+function json(res, code, obj, headers = {}) {
+  send(res, code, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
+}
+function readBody(req, limit = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0, over = false; const chunks = [];
+    req.on('data', c => {
+      if (over) return;
+      size += c.length;
+      if (size > limit) { over = true; reject(new Error('body too large')); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (over) return;
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { reject(new Error('bad json')); }
+    });
+    req.on('error', reject);
+  });
+}
+const ITEM_MAP = new Map(ITEMS.map(i => [i.id, i]));
+/* v1.4.0 有效菜单（基础+自訂-隐藏，套用改价）：每次请求重建，管理台改动即时生效 */
+function effectiveMap() { return new Map(dbm.effectiveItems(db, ITEMS).map(i => [i.id, i])); }
+
+/* 权威计价：绝不信任客户端价格 */
+function priceLines(rawItems, date, weekday, itemMap) {
+  if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > 50) throw new Error('items 1..50');
+  const weekend = weekday === 0 || weekday === 6;
+  const lines = [];
+  let total = 0;
+  for (const r of rawItems) {
+    const it = itemMap.get(String(r.id || ''));
+    if (!it) throw new Error('未知品项');
+    if (it.weekend && !weekend) throw new Error('六日限定品项今日不供应');
+    let qty = Number(r.qty), weight = 0, spec = '', unitPrice = 0, lineTotal = 0;
+    if (it.mode === 'size') {
+      spec = r.spec === 'small' ? 'small' : r.spec === 'large' ? 'large' : null;
+      if (!spec) throw new Error('需指定大/小');
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new Error('数量 1..99');
+      unitPrice = spec === 'small' ? it.small : it.large;
+      lineTotal = unitPrice * qty;
+    } else if (it.mode === 'weight') {
+      weight = Number(r.weight);
+      if (!Number.isFinite(weight) || weight < 0.1 || weight > 100) throw new Error('重量 0.1..100 两');
+      weight = Math.round(weight * 10) / 10;
+      if (!Number.isInteger(qty) || qty < 1 || qty > 10) throw new Error('份数 1..10');
+      spec = 'weight';
+      unitPrice = it.price;
+      lineTotal = Math.round(it.price * weight * qty);
+    } else {
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new Error('数量 1..99');
+      unitPrice = it.daily ? dbm.priceFor(db, it.id, date, it.price) : it.price;
+      lineTotal = unitPrice * qty;
+    }
+    total += lineTotal;
+    lines.push({ itemId: it.id, name: it.name, spec, qty, weight, unitPrice, lineTotal });
+  }
+  return { lines, total };
+}
+
+function htmlBody() {
+  try {
+    const t = fs.readFileSync(SOURCE, 'utf8');
+    if (t.includes('</html>')) return { text: t, mtime: fs.statSync(SOURCE).mtime };
+  } catch {}
+  const t = fs.readFileSync(SNAPSHOT, 'utf8');
+  return { text: t, mtime: fs.statSync(SNAPSHOT).mtime };
+}
+
+const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://feedback.zzurvanaes.info; " +
+  "style-src 'self' 'unsafe-inline' https://feedback.zzurvanaes.info; " +
+  "connect-src 'self' https://feedback.zzurvanaes.info; img-src 'self' data:; " +
+  "frame-src https://feedback.zzurvanaes.info; base-uri 'self'; form-action 'self'";
+const SEC_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Content-Security-Policy': CSP,
+};
+const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><text y="52" font-size="52">🍜</text></svg>`;
+
+function serveHtml(req, res) {
+  const { text, mtime } = htmlBody();
+  const lm = mtime.toUTCString();
+  const etag = '"' + crypto.createHash('sha256').update(text).digest('hex').slice(0, 16) + '"';
+  if (req.headers['if-modified-since'] && new Date(req.headers['if-modified-since']) >= new Date(lm)) {
+    res.writeHead(304, { 'Last-Modified': lm, ...SEC_HEADERS }); res.end(); return;
+  }
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, 'Last-Modified': lm, ...SEC_HEADERS }); res.end(); return;
+  }
+  let buf = Buffer.from(text, 'utf8');
+  const headers = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Last-Modified': lm, ETag: etag,
+    'Cache-Control': 'no-cache', ...SEC_HEADERS,
+  };
+  if ((req.headers['accept-encoding'] || '').includes('gzip') && buf.length > 1024) {
+    buf = zlib.gzipSync(buf); headers['Content-Encoding'] = 'gzip';
+  }
+  headers['Content-Length'] = buf.length;
+  res.writeHead(200, headers);
+  res.end(buf);
+}
+
+function csvEscape(s) { s = String(s ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+
+/* ── v1.6.0 看板 SSE：订单/出餐/作废即时推送，心跳 25s，上限 100 连接 ── */
+const sseClients = new Set();
+function boardPayload() {
+  const n = now();
+  return JSON.stringify({ date: n.date, ...dbm.boardOn(db, n.date) });
+}
+function broadcastBoard() {
+  if (!sseClients.size) return;
+  const data = 'data: ' + boardPayload() + '\n\n';
+  for (const res of sseClients) { try { res.write(data); } catch {} }
+}
+
+/* ── v1.7.0 操作审计（仅管理台可读，保留 500 条）＋初始密碼提醒 ── */
+function audit(action, detail, ip) {
+  try { dbm.addAudit(db, action, detail, ip, new Date().toISOString()); } catch {}
+}
+function mustChange() { return dbm.getSetting(db, 'pw_changed') !== '1'; }
+
+/* ── v1.6.0 PWA 静态白名单（绝不路径拼接，防穿越） ── */
+const PWA_DIR = path.join(__dirname, 'pwa');
+const PWA_FILES = {
+  '/manifest.webmanifest': { file: 'manifest.webmanifest', type: 'application/manifest+json; charset=utf-8', cache: 'public, max-age=3600' },
+  '/sw.js': { file: 'sw.js', type: 'application/javascript; charset=utf-8', cache: 'no-cache' },
+  '/icons/icon-192.png': { file: 'icons/icon-192.png', type: 'image/png', cache: 'public, max-age=86400' },
+  '/icons/icon-512.png': { file: 'icons/icon-512.png', type: 'image/png', cache: 'public, max-age=86400' },
+  '/icons/maskable-512.png': { file: 'icons/maskable-512.png', type: 'image/png', cache: 'public, max-age=86400' },
+};
+
+const server = http.createServer(async (req, res) => {
+  const ip = ipOf(req);
+  const u = new URL(req.url, 'http://x');
+  const p = u.pathname;
+  try {
+    /* 公网 http → 308 https（本机/内网直连不转） */
+    if (PUBLIC_ORIGIN && req.headers['x-forwarded-proto'] === 'http' &&
+        !/^(127\.|localhost|\[::1\])/.test(req.headers.host || '')) {
+      send(res, 308, '', { Location: PUBLIC_ORIGIN + req.url }); return;
+    }
+
+    if (p === '/api/health') {
+      const n = now();
+      json(res, 200, { ok: true, service: 'order', version: VERSION, date: n.date, weekend: n.weekday === 0 || n.weekday === 6 });
+      return;
+    }
+    if (p === '/api/menu' && req.method === 'GET') {
+      const n = now();
+      json(res, 200, {
+        shop: SHOP, version: MENU_VERSION, categories: CATEGORIES, items: dbm.effectiveItems(db, ITEMS),
+        today: n.date, weekday: n.weekday, weekend: n.weekday === 0 || n.weekday === 6,
+        vegPrice: dbm.priceFor(db, VEG_ID, n.date, VEG_DEFAULT),
+      });
+      return;
+    }
+    if (p === '/api/board' && req.method === 'GET') {
+      const n = now();
+      json(res, 200, { date: n.date, ...dbm.boardOn(db, n.date) });
+      return;
+    }
+    /* v1.6.0 看板 SSE 即时推送（公开，与 /api/board 同脱敏口径） */
+    if (p === '/api/board/stream' && req.method === 'GET') {
+      if (sseClients.size >= 100) { json(res, 503, { error: '看板连接数已满，请用轮询' }); return; }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store', 'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no', ...SEC_HEADERS,
+      });
+      res.write('retry: 5000\n\n');
+      res.write('data: ' + boardPayload() + '\n\n');
+      sseClients.add(res);
+      const hb = setInterval(() => { try { res.write(': hb\n\n'); } catch {} }, 25000);
+      req.on('close', () => { clearInterval(hb); sseClients.delete(res); });
+      return;
+    }
+    /* v1.6.0 单号进度查询（公开脱敏：待处理/已出餐/前面几单） */
+    if (p === '/api/order-status' && req.method === 'GET') {
+      const no = u.searchParams.get('no') || '';
+      if (!/^\d{8}-\d{3}$/.test(no)) { json(res, 400, { error: '单号格式错误' }); return; }
+      const st = dbm.orderStatus(db, no);
+      if (!st) { json(res, 404, { error: '查无此单（或已作废）' }); return; }
+      json(res, 200, st); return;
+    }
+    if (p === '/api/order' && req.method === 'POST') {
+      if (rateLimited(ip)) { json(res, 429, { error: '点单过于频繁，请稍候' }); return; }
+      const body = await readBody(req);
+      const n = now();
+      let priced;
+      try { priced = priceLines(body.items, n.date, n.weekday, effectiveMap()); }
+      catch (e) { json(res, 400, { error: e.message }); return; }
+      const note = String(body.note || '').slice(0, 200);
+      const { id, no } = dbm.createOrder(db, { date: n.date, nowIso: n.iso, lines: priced.lines, total: priced.total, note, ip });
+      broadcastBoard();
+      json(res, 200, { ok: true, id, no, total: priced.total, lines: priced.lines, date: n.date });
+      return;
+    }
+
+    /* ── 管理员 ── */
+    if (p === '/api/admin/login' && req.method === 'POST') {
+      if (locked(ip)) { json(res, 423, { error: '失败次数过多，锁定 15 分钟' }); return; }
+      const body = await readBody(req);
+      const salt = dbm.getSetting(db, 'admin_salt');
+      const ok = typeof body.password === 'string' &&
+        scryptHash(body.password, salt) === dbm.getSetting(db, 'admin_hash');
+      if (!ok) { noteFail(ip); json(res, 401, { error: '密码错误' }); return; }
+      fails.delete(ip);
+      audit('登入', 'admin', ip);
+      const tok = makeToken();
+      json(res, 200, { ok: true, mustChange: mustChange() }, {
+        'Set-Cookie': `order_sid=${encodeURIComponent(tok)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${PUBLIC_ORIGIN.startsWith('https') ? '; Secure' : ''}`,
+      });
+      return;
+    }
+    if (p.startsWith('/api/admin/')) {
+      if (!isAdmin(req)) { json(res, 401, { error: '未登入' }); return; }
+      const n = now();
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(u.searchParams.get('date') || '') ? u.searchParams.get('date') : n.date;
+
+      if (p === '/api/admin/logout' && req.method === 'POST') {
+        json(res, 200, { ok: true }, { 'Set-Cookie': 'order_sid=; Path=/; HttpOnly; Max-Age=0' }); return;
+      }
+      if (p === '/api/admin/veg-price' && req.method === 'POST') {
+        const body = await readBody(req);
+        const price = Number(body.price);
+        if (!Number.isInteger(price) || price < 0 || price > 9999) { json(res, 400, { error: '价格须为 0..9999 整数' }); return; }
+        const d = /^\d{4}-\d{2}-\d{2}$/.test(body.date || '') ? body.date : n.date;
+        dbm.setDailyPrice(db, VEG_ID, d, price, n.iso);
+        audit('每日調價', `燙青菜 ${d} → $${price}`, ip);
+        json(res, 200, { ok: true, date: d, price }); return;
+      }
+      if (p === '/api/admin/veg-history' && req.method === 'GET') {
+        json(res, 200, { items: dbm.priceHistory(db, VEG_ID) }); return;
+      }
+      /* ── v1.4.0 菜单管理：改价 / 隐藏 / 新增 / 软删 / 恢复 ── */
+      if (p === '/api/admin/menu' && req.method === 'GET') {
+        json(res, 200, { categories: CATEGORIES, items: dbm.adminMenu(db, ITEMS) }); return;
+      }
+      if (p === '/api/admin/menu/price' && req.method === 'POST') {
+        const body = await readBody(req);
+        const it = dbm.adminMenu(db, ITEMS).find(i => i.id === String(body.id || '') && !i.deleted);
+        if (!it) { json(res, 404, { error: '品项不存在' }); return; }
+        const field = it.mode === 'size'
+          ? (body.field === 'large' || body.field === 'small' ? body.field : null)
+          : (body.field === 'price' || body.field == null ? 'price' : null);
+        if (!field) { json(res, 400, { error: '价格栏位错误' }); return; }
+        const price = Number(body.price);
+        if (!Number.isInteger(price) || price < 0 || price > 9999) { json(res, 400, { error: '价格须为 0..9999 整数' }); return; }
+        dbm.setMenuPrice(db, it.id, field, price, n.iso);
+        audit('改價', `${it.name} ${field} → $${price}`, ip);
+        json(res, 200, { ok: true, id: it.id, field, price }); return;
+      }
+      if (p === '/api/admin/menu/hide' && req.method === 'POST') {
+        const body = await readBody(req);
+        const it = dbm.adminMenu(db, ITEMS).find(i => i.id === String(body.id || '') && !i.deleted);
+        if (!it) { json(res, 404, { error: '品项不存在' }); return; }
+        const hidden = body.hidden !== false;
+        dbm.setMenuHidden(db, it.id, hidden, n.iso);
+        audit(hidden ? '隱藏品項' : '顯示品項', it.name, ip);
+        json(res, 200, { ok: true, id: it.id, hidden }); return;
+      }
+      if (p === '/api/admin/menu/add' && req.method === 'POST') {
+        const body = await readBody(req);
+        const name = String(body.name || '').trim();
+        if (!name || name.length > 20) { json(res, 400, { error: '名称须 1..20 字' }); return; }
+        if (!CATEGORIES.some(c => c.id === body.cat)) { json(res, 400, { error: '分类不存在' }); return; }
+        if (!['size', 'each', 'weight'].includes(body.mode)) { json(res, 400, { error: '计价模式错误' }); return; }
+        if (dbm.adminMenu(db, ITEMS).some(i => !i.deleted && i.name === name)) { json(res, 400, { error: '名称已存在' }); return; }
+        const intP = v => Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 9999;
+        const it = { cat: body.cat, name, mode: body.mode, unit: String(body.unit || '').slice(0, 4), weekend: !!body.weekend };
+        if (body.mode === 'size') {
+          if (!intP(body.large) || !intP(body.small)) { json(res, 400, { error: '大/小价格须 0..9999 整数' }); return; }
+          it.large = Number(body.large); it.small = Number(body.small);
+        } else {
+          if (!intP(body.price)) { json(res, 400, { error: '价格须为 0..9999 整数' }); return; }
+          it.price = Number(body.price);
+        }
+        const id = dbm.addCustomItem(db, it, n.iso);
+        audit('新增品項', `${id} ${name}`, ip);
+        json(res, 200, { ok: true, id }); return;
+      }
+      if (p === '/api/admin/menu/delete' && req.method === 'POST') {
+        const body = await readBody(req);
+        const id = String(body.id || '');
+        if (!dbm.isCustomItem(db, id)) { json(res, 400, { error: '基础品项仅可隐藏，不可删除' }); return; }
+        const ok = dbm.deleteCustomItem(db, id);
+        if (ok) audit('刪除品項', id, ip);
+        json(res, ok ? 200 : 404, ok ? { ok: true } : { error: '品项不存在或已删除' }); return;
+      }
+      if (p === '/api/admin/menu/restore' && req.method === 'POST') {
+        const body = await readBody(req);
+        const ok = dbm.restoreCustomItem(db, String(body.id || ''));
+        if (ok) audit('恢復品項', String(body.id || ''), ip);
+        json(res, ok ? 200 : 404, ok ? { ok: true } : { error: '品项不存在或未删除' }); return;
+      }
+      /* v1.7.0 操作審計：僅管理台，最近 100 條 */
+      if (p === '/api/admin/audit' && req.method === 'GET') {
+        json(res, 200, { items: dbm.auditOn(db, 100) }); return;
+      }
+      if (p === '/api/admin/orders' && req.method === 'GET') {
+        json(res, 200, { date, orders: dbm.ordersOn(db, date) }); return;
+      }
+      if (p === '/api/admin/stats' && req.method === 'GET') {
+        json(res, 200, { ...dbm.statsOn(db, date), mustChange: mustChange() }); return;
+      }
+      if (p === '/api/admin/trend' && req.method === 'GET') {
+        json(res, 200, { date, days: dbm.trendOn(db, date) }); return;
+      }
+      if (p === '/api/admin/export-orders' && req.method === 'GET') {
+        const orders = dbm.ordersOn(db, date);
+        const rows = [['单号', '建立时间', '品项明细', '备注', '金额', '状态', '出餐时间'],
+          ...orders.map(o => [o.no, o.created_at,
+            o.items.map(i => i.name + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + '×' + i.qty).join('、'),
+            o.note || '', o.total,
+            o.status === 'void' ? '已作废' : o.served_at ? '已出餐' : '待处理',
+            o.served_at || ''])];
+        const csv = '﻿' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
+        send(res, 200, csv, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="order-list-${date}.csv"`,
+        }); return;
+      }
+      if (p === '/api/admin/export' && req.method === 'GET') {
+        const s = dbm.statsOn(db, date);
+        const rows = [['品项', '份数', '两数', '金额', '笔数'],
+          ...s.items.map(r => [r.name, r.units, r.liang, r.amount, r.lines]),
+          ['合计', '', '', s.revenue, s.orders]];
+        const csv = '﻿' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
+        send(res, 200, csv, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="order-stats-${date}.csv"`,
+        }); return;
+      }
+      if (p === '/api/admin/void' && req.method === 'POST') {
+        const body = await readBody(req);
+        const ok = dbm.voidOrder(db, Number(body.id));
+        if (ok) { audit('作廢訂單', `#${Number(body.id)}`, ip); broadcastBoard(); }
+        json(res, ok ? 200 : 404, ok ? { ok: true } : { error: '订单不存在或已作废' }); return;
+      }
+      if (p === '/api/admin/serve' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!/^\d{8}-\d{3}$/.test(String(body.no || ''))) { json(res, 400, { error: '单号格式错误' }); return; }
+        const ok = dbm.serveOrder(db, body.no, body.served !== false, n.iso);
+        if (ok) { audit(body.served !== false ? '出餐' : '撤銷出餐', body.no, ip); broadcastBoard(); }
+        json(res, ok ? 200 : 404, ok ? { ok: true } : { error: '订单不存在或已作废' }); return;
+      }
+      /* v1.6.0 批量出餐/撤销：nos 1..60，逐单校验，作废/不存在跳过不计 */
+      if (p === '/api/admin/serve-batch' && req.method === 'POST') {
+        const body = await readBody(req);
+        const nos = Array.isArray(body.nos) ? [...new Set(body.nos.map(x => String(x)))] : null;
+        if (!nos || nos.length < 1 || nos.length > 60) { json(res, 400, { error: 'nos 须 1..60 笔' }); return; }
+        if (!nos.every(x => /^\d{8}-\d{3}$/.test(x))) { json(res, 400, { error: '单号格式错误' }); return; }
+        const served = body.served !== false;
+        let changed = 0;
+        for (const no of nos) if (dbm.serveOrder(db, no, served, n.iso)) changed++;
+        if (changed) { audit(served ? '批量出餐' : '批量撤銷', `${changed}/${nos.length} 筆`, ip); broadcastBoard(); }
+        json(res, 200, { ok: true, changed, requested: nos.length }); return;
+      }
+      if (p === '/api/admin/password' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (typeof body.password !== 'string' || body.password.length < 8 || body.password.length > 128) {
+          json(res, 400, { error: '新密码须 8..128 字' }); return;
+        }
+        const salt = crypto.randomBytes(16).toString('hex');
+        dbm.setSetting(db, 'admin_salt', salt);
+        dbm.setSetting(db, 'admin_hash', scryptHash(body.password, salt));
+        fs.writeFileSync(path.join(RUNTIME, 'initial-admin.txt'),
+          `点餐系统管理员密码（已修改）\n帐号: admin\n密码: ${body.password}\n修改时间: ${n.iso}\n`, 'utf8');
+        dbm.setSetting(db, 'pw_changed', '1');
+        audit('修改密碼', '', ip);
+        json(res, 200, { ok: true }); return;
+      }
+      json(res, 404, { error: 'not found' }); return;
+    }
+
+    if (p === '/favicon.svg') {
+      send(res, 200, FAVICON, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' }); return;
+    }
+    /* v1.6.0 PWA：manifest / sw.js / 图标（白名单映射，无路径拼接） */
+    if (PWA_FILES[p] && (req.method === 'GET' || req.method === 'HEAD')) {
+      const f = PWA_FILES[p];
+      try {
+        const buf = fs.readFileSync(path.join(PWA_DIR, f.file));
+        res.writeHead(200, { 'Content-Type': f.type, 'Cache-Control': f.cache, 'Content-Length': buf.length, ...SEC_HEADERS });
+        res.end(req.method === 'HEAD' ? undefined : buf);
+      } catch { json(res, 404, { error: 'not found' }); }
+      return;
+    }
+    if ((p === '/' || p === '/index.html') && (req.method === 'GET' || req.method === 'HEAD')) {
+      serveHtml(req, res); return;
+    }
+    json(res, 404, { error: 'not found' });
+  } catch (e) {
+    if (!res.headersSent) json(res, e.message === 'bad json' || e.message === 'body too large' ? 400 : 500, { error: e.message });
+    else try { res.end(); } catch {}
+  }
+});
+
+process.on('uncaughtException', e => {
+  try { fs.appendFileSync(path.join(RUNTIME, 'crash.log'), `${new Date().toISOString()} ${e.stack}\n`); } catch {}
+  console.error('[order] uncaught', e);
+});
+
+server.listen(PORT, '0.0.0.0', () => console.log(`[order] ${SHOP} 点餐系统 :${PORT} (${PUBLIC_ORIGIN})`));

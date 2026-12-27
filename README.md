@@ -1,0 +1,114 @@
+# 🍜 老葉牛肉麵 点餐系统（Lao Ye Beef Noodle Ordering）
+
+> 一家牛肉麵店的完整點餐系統：顧客掃碼點餐、語音點餐，廚房看板即時出餐，站長後台統計管理。
+> A complete ordering system for a beef-noodle shop: QR-code ordering, voice ordering, a live kitchen board, and an admin console.
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-order.zzurvanaes.info-b3402a)](https://order.zzurvanaes.info)
+[![Version](https://img.shields.io/badge/Version-v1.7.0-b3402a)](https://order.zzurvanaes.info)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Zero Dependency](https://img.shields.io/badge/Dependencies-Zero-brightgreen)
+![Node](https://img.shields.io/badge/Node-%E2%89%A522%20(node%3Asqlite)-339933)
+
+**中文** | [English](#english)
+
+## 🌐 在线演示
+
+**<https://order.zzurvanaes.info>** — 打开即可点餐，无需注册。管理台为站长专用。
+
+## ✨ 功能
+
+### 顾客端
+- 🍜 **42 品项**：麵食 / 米粉・河粉 / 湯類 / 餃類 / 青菜 / 小菜 / 六日限定，七大分类色彩排版
+- 💰 **服务端权威计价**：大/小碗、单价、过磅（每两）三种模式；客户端绝不传价格；燙青菜每日调价
+- 🎤 **语音点餐**：Web Speech API（zh-TW）+ 40 个简称词典（牛大/牛小兩碗/雜大/筋三兩…）+ 中文数字解析 + 简繁别名 + 最长匹配保护全名 + 文字兜底 + 🗣 简称表弹窗
+- 🛒 **购物车**：步进器、localStorage 持久化跨会话恢复、防重复结帐锁
+- 📝 **备注快选**：內用/外帶/不加蔥/不加香菜/小辣/中辣/大辣 一键 chips
+- 🧾 **收据**：彩色列印（print-color-adjust:exact + @page）、单号、进度查询链接
+- 🔎 **进度查询**：单号查「前面还有几单」，`/?no=YYYYMMDD-NNN` 深链可收藏
+- 📲 **PWA 可安装**：离线外壳 + 看板/查单快捷方式；`/api/` 一律直通不缓存
+- 🌙 **深浅色主题**：跟随系统 + 手动切换持久化；离线模式优雅降级（本地计价不入统计）
+
+### 厨房看板（`/?board=1`）
+- 📡 **SSE 即时推送**：新单/出餐/作废秒级到达；断线自动回退 8 秒轮询
+- ⚡ **批量出餐**：勾选多单一键出餐 + 全部出餐（confirm 闸门）
+- 🔠 **厨房大字**：100/130/160% 循环，跨会话记忆
+- 🔔 新单 WebAudio 提示音（可关）/ ⚠️ 待处理 ≥10 分钟超时红标脉冲 / ⛶ 全屏
+- 🍽 出餐筛选（全部/待处理/已出餐）+ 🕐 时间顺序排序 + 建立/出餐时间 + 已等分钟
+
+### 管理台（站长）
+- 🔐 scrypt 密码 + HMAC 会话 cookie（12h）+ IP 锁定（10 次失败锁 15 分钟）；初始密码首启随机生成写入 `runtime/initial-admin.txt`
+- 🔑 **初始密码提醒**：未改密前登入即横幅+toast 提醒，改密后自动解除
+- 🍽 **菜单管理**：改价覆盖（即时生效）/ 隐藏（基础项仅可隐藏）/ 新增自訂品项（软删除+恢复，自訂名自动流入语音匹配）
+- 🥬 燙青菜每日调价 + 历史
+- 📊 营业统计（份数/两数/金额自动计数）+ 🏆 热销 TOP 10 + 🕐 24 小时时段分析 SVG + 📈 近 7 天营收趋势 + 平均出餐分钟
+- 🧾 **操作审计**：登入/调价/改价/隐藏/新增/删除/恢复/出餐/批量/作废/改密全记录（保留 500 条，仅管理台可读，公开 API 零泄漏）
+- 📅 日期查询 / 订单作废 / ⬇ 订单明细+品项统计 CSV（BOM）
+
+## 🚀 快速开始
+
+需要 **Node.js ≥ 22**（内置 `node:sqlite`，零 npm 依赖，无需安装任何包）。
+
+```bash
+node server.cjs
+# → http://127.0.0.1:8810
+# 首次启动自动生成管理员初始密码：runtime/initial-admin.txt
+```
+
+环境变量：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ORDER_PORT` | `8810` | 监听端口 |
+| `ORDER_SOURCE` | `./index.html` | 页面原件路径（每请求直读，改动即时生效） |
+| `ORDER_RUNTIME` | `./runtime` | 数据库/初始密码/崩溃日志目录 |
+| `ORDER_PUBLIC_ORIGIN` | `https://order.zzurvanaes.info` | 公网源（http→308 https 跳转用；置空关闭） |
+
+## 🧪 测试
+
+```bash
+node test1_menu.cjs   # 菜单建档一致性          55 断言
+node test2_api.cjs    # API 契约（临时 8821 实例）179 断言
+node test3_ui.cjs     # 无头 UI（vm + DOM 桩）   248 断言
+```
+
+共 **482 项断言**。test2 自起独立实例+临时 runtime，绝不触碰生产数据；test3 以 vm 沙箱执行页面脚本（含 EventSource/confirm/localStorage 桩）。
+
+## 🏗 架构
+
+```
+server.cjs            HTTP 服务：路由/权威计价/SSE/PWA 白名单/安全头/gzip/304
+menu-data.cjs          42 品项菜单单一来源（前端内嵌副本由 test1 校验一致）
+lib/db.cjs             node:sqlite WAL：订单/明细/每日价/菜单覆盖/审计
+index.html             单文件前端（顾客端+看板+管理台，零框架零构建）
+pwa/                   manifest + sw.js（外壳缓存版本键控）+ 零依赖生成 PNG 图标
+tools/gen-icons.cjs    逐像素 RGBA → zlib → PNG（碗+蒸汽品牌图标）
+```
+
+- **安全**：CSP / nosniff / SAMEORIGIN / Referrer-Policy；订单限流 30/分；管理 API 全鉴权；PWA 静态白名单映射（无路径拼接，防穿越）；审计与 IP 绝不进公开 API
+- **缓存**：页面 ETag/Last-Modified 协商 304 + gzip；`/api/` no-store；sw 仅缓存外壳
+- **数据**：`runtime/order.db`（WAL），出餐标记幂等迁移；软删除默认
+
+## 📜 版本
+
+- **v1.7.0** 管理深化：🏆 热销 TOP 10 + 🕐 时段分析 + 🧾 操作审计 + 🔐 初始密码提醒
+- **v1.6.0** ⚡ 批量出餐 + 📡 看板 SSE + 🔠 厨房大字 + 🔎 进度查询 + 📝 备注 chips + 📲 PWA
+- **v1.5.0** 看板出餐筛选 + 时间顺序排序 + 时间显示强化
+- **v1.4.0** 改名老葉 + 多彩排版 + 彩色列印 + 🍽 菜单管理
+- **v1.3.0** 语音简称词典 40 短称 + 裸数字 + 🗣 简称表
+- **v1.2.0** 全屏看板 + 提示音 + 超时红标 + 购物车持久化 + 趋势 SVG + 主题 + CSV
+- **v1.1.0** 📋 订单看板 + 出餐标记
+- **v1.0.0** 42 品项点餐 + 权威计价 + 语音点餐 + 每日调价 + 营业统计
+
+## English
+
+A zero-dependency ordering system for a beef-noodle shop, built on native Node (`node:http` + `node:sqlite` WAL) and a single-file frontend.
+
+- **Customer**: 42 items with server-authoritative pricing (size / per-item / by-weight), daily vegetable price, voice ordering (40 short aliases + Chinese numerals), persistent cart, note quick-chips, color print receipts, order-progress lookup (`/?no=…`), installable PWA, dark/light themes, graceful offline mode.
+- **Kitchen board** (`/?board=1`): SSE live push with 8s-polling fallback, batch serving, big-font mode, overdue pulse, chime, fullscreen, filter & chronological sort.
+- **Admin**: scrypt + HMAC session + IP lockout, initial-password reminder, menu management (price override / hide / custom items with soft-delete), daily pricing, revenue stats + top-10 + hourly SVG + 7-day trend, 500-entry audit log (admin-only), CSV exports.
+
+Run `node server.cjs` (Node ≥ 22, no npm install). Tests: `node test1_menu.cjs && node test2_api.cjs && node test3_ui.cjs` — 482 assertions.
+
+## License
+
+[MIT](LICENSE) © 2026 yeyh0424

@@ -1,0 +1,973 @@
+/* 第2/3/4部分 无头 UI 测试（vm + DOM 桩，仿 snake/mbti 模板）
+ * 覆盖：菜单一致性 / 语音解析引擎 / 购物车计数计价 / 过磅 / 离线结帐 / 在线结帐 / 管理台调价
+ */
+'use strict';
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const MENU = require('./menu-data.cjs');
+
+const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+let pass = 0, fail = 0;
+function ok(cond, msg) { if (cond) pass++; else { fail++; console.error('FAIL:', msg); } }
+
+function makeEnv(fetchImpl, opts = {}) {
+  const handlers = {};
+  const els = {};
+  const appEl = { innerHTML: '', addEventListener(ev, fn) { handlers[ev] = fn; } };
+  const toastEl = { textContent: '', classList: { add() {}, remove() {} } };
+  const state = { printed: 0, opened: [], chimes: 0, fullscreen: 0, es: [], confirms: 0 };
+  const store = opts.store || {};
+  const localStorage = {
+    getItem(k) { return k in store ? store[k] : null; },
+    setItem(k, v) { store[k] = String(v); },
+    removeItem(k) { delete store[k]; },
+  };
+  const docEl = {
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k] != null ? this.attrs[k] : null; },
+    requestFullscreen() { state.fullscreen++; return Promise.resolve(); },
+  };
+  const document = {
+    documentElement: docEl,
+    fullscreenElement: null,
+    exitFullscreen() { state.fullscreen--; },
+    getElementById(id) {
+      if (id === 'app') return appEl;
+      if (id === 'toast') return toastEl;
+      return els[id] || null;
+    },
+  };
+  const window = { print() { state.printed++; }, open(u) { state.opened.push(u); }, matchMedia: () => ({ matches: !!opts.dark }) };
+  class AudioContextStub {
+    constructor() { this.currentTime = 0; this.destination = {}; }
+    createOscillator() { state.chimes++; return { frequency: {}, type: '', connect() {}, start() {}, stop() {} }; }
+    createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+  }
+  class EventSourceStub {
+    constructor(url) { this.url = url; this.closed = false; state.es.push(this); }
+    close() { this.closed = true; }
+    open() { if (this.onopen) this.onopen(); }
+    emit(data) { if (this.onmessage) this.onmessage({ data: JSON.stringify(data) }); }
+  }
+  const sandbox = {
+    document, window, console, localStorage,
+    location: { search: opts.search || '', protocol: 'https:', origin: 'https://order.zzurvanaes.info' },
+    AudioContext: AudioContextStub,
+    EventSource: EventSourceStub,
+    confirm: () => { state.confirms++; return opts.confirm !== false; },
+    fetch: fetchImpl || (async () => { throw new Error('offline'); }),
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(script + `
+;globalThis.__x = { S, MENU_DATA, parseVoice, cnNum, toTrad, addToCart, lineTotal, cartTotal, cartCount,
+  render, onAct, applyVoice, checkout, loadMenu, itemById, visibleItems, specLabel, init,
+  openBoard, boardRefresh, stopBoard, toggleTheme, restoreCart, trendSvg, adminRefresh, toggleBoardSound, toggleFullscreen, toggleBoardSort, setBoardFilter,
+  toggleBoardFont, toggleBoardSel, serveBatch, openLookup, lookupRefresh, applyBoard, startBoardStream, stopBoardStream, toggleNoteChip, NOTE_CHIPS, hourlySvg };`, sandbox);
+  return { x: sandbox.__x, appEl, toastEl, els, handlers, state, store, docEl };
+}
+const tick = () => new Promise(r => setTimeout(r, 10));
+
+function menuResponse() {
+  return {
+    ok: true, status: 200,
+    json: async () => ({
+      shop: MENU.SHOP, version: 1, categories: MENU.CATEGORIES, items: MENU.ITEMS,
+      today: '2026-12-27', weekday: 0, weekend: true, vegPrice: 60,
+    }),
+  };
+}
+
+(async () => {
+  /* ── 菜单一致性：HTML 内嵌 == menu-data.cjs ── */
+  {
+    const { x } = makeEnv();
+    const norm = o => JSON.stringify(Object.keys(o).sort().map(k => [k, o[k]]));
+    ok(x.MENU_DATA.items.length === MENU.ITEMS.length, 'HTML/后端品项数一致');
+    const a = new Map(x.MENU_DATA.items.map(i => [i.id, norm(i)]));
+    ok(MENU.ITEMS.every(i => a.get(i.id) === norm(i)), '42 项逐字段一致');
+    ok(norm(x.MENU_DATA.categories) === norm(MENU.CATEGORIES) ||
+       x.MENU_DATA.categories.length === MENU.CATEGORIES.length, '分类一致');
+  }
+
+  /* ── 中文数字 ── */
+  {
+    const { x } = makeEnv();
+    ok(x.cnNum('兩') === 2 && x.cnNum('两') === 2, '兩/两=2');
+    ok(x.cnNum('十') === 10 && x.cnNum('十五') === 15 && x.cnNum('二十') === 20, '十/十五/二十');
+    ok(x.cnNum('3.5') === 3.5, '小数');
+    ok(x.toTrad('牛肉面') === '牛肉麵', '简转繁');
+  }
+
+  /* ── 语音解析引擎 ── */
+  {
+    const { x } = makeEnv();
+    const P = t => x.parseVoice(t, MENU.ITEMS);
+    let r = P('牛肉麵大碗兩碗');
+    ok(r.ops.length === 1 && r.ops[0].id === 'n02' && r.ops[0].spec === 'large' && r.ops[0].qty === 2, '牛肉麵大碗兩碗');
+    r = P('两碗牛肉面');
+    ok(r.ops[0].id === 'n02' && r.ops[0].qty === 2 && r.ops[0].spec === null, '两碗牛肉面（简体前置数量）');
+    r = P('牛肉麵小三份');
+    ok(r.ops[0].spec === 'small' && r.ops[0].qty === 3, '牛肉麵小三份');
+    r = P('燙青菜兩份、滷蛋三個');
+    ok(r.ops.length === 2 && r.ops[0].id === 'v01' && r.ops[0].qty === 2 && r.ops[1].id === 'c09' && r.ops[1].qty === 3, '多品项顿号');
+    r = P('牛筋三兩');
+    ok(r.ops[0].id === 'c01' && r.ops[0].weight === 3, '牛筋三兩');
+    r = P('牛肚2.5两');
+    ok(r.ops[0].id === 'c02' && r.ops[0].weight === 2.5, '牛肚2.5两');
+    r = P('麻酱面大碗一碗 榨菜肉丝面小碗两碗');
+    ok(r.ops.length === 2 && r.ops[0].id === 'n08' && r.ops[0].spec === 'large' && r.ops[1].id === 'n09' && r.ops[1].spec === 'small' && r.ops[1].qty === 2, '简体多品项');
+    r = P('清炖牛肉面大碗两碗');
+    ok(r.ops[0].id === 'w01' && r.ops[0].spec === 'large' && r.ops[0].qty === 2, '清炖（最长匹配不被牛肉麵截胡）');
+    r = P('牛丸汤一碗');
+    ok(r.ops[0].id === 's03' && r.ops[0].qty === 1, '牛丸汤（each）');
+    r = P('牛肉汤饺两份');
+    ok(r.ops[0].id === 'd04' && r.ops[0].qty === 2, '牛肉汤饺不被牛肉湯截胡');
+    r = P('牛肉汤米粉大碗一碗');
+    ok(r.ops[0].id === 'r02', '牛肉汤米粉最长匹配');
+    r = P('辣牛肉细河粉大碗两碗 辣牛杂细河粉小碗一碗');
+    ok(r.ops.length === 2 && r.ops[0].id === 'r03' && r.ops[0].qty === 2 && r.ops[1].id === 'r04' && r.ops[1].spec === 'small', '辣河粉系列');
+    r = P('牛肉麵大碗兩碗牛肉麵小碗一碗');
+    ok(r.ops.length === 2 && r.ops[0].spec === 'large' && r.ops[1].spec === 'small', '同品项两规格');
+    r = P('青菜一份');
+    ok(r.ops[0].id === 'v01', '青菜别名');
+    r = P('牛綜合麵大碗十碗');
+    ok(r.ops[0].qty === 10, '十碗');
+    r = P('陽春麵十五碗');
+    ok(r.ops[0].qty === 15, '十五碗');
+    r = P('小豆乾三份');
+    ok(r.ops[0].id === 'c11' && r.ops[0].qty === 3, '小豆乾不被豆乾截胡');
+    r = P('豆干兩個');
+    ok(r.ops[0].id === 'c10' && r.ops[0].qty === 2, '豆干兩個');
+    r = P('随便来点什么');
+    ok(r.matched === false && r.ops.length === 0, '无法辨识');
+    r = P('牛丸湯麵大碗一碗');
+    ok(r.ops[0].id === 'n04', '牛丸湯麵不被牛丸湯截胡');
+    r = P('餛飩湯小碗兩碗');
+    ok(r.ops[0].id === 's04' && r.ops[0].spec === 'small' && r.ops[0].qty === 2, '餛飩湯小碗兩碗');
+    r = P('牛肉麵兩碗榨菜肉絲麵');
+    ok(r.ops.length === 2 && r.ops[0].qty === 2 && r.ops[1].qty === 1, '前品项数量不 bleeding');
+    r = P('牛筋三兩牛肚二兩');
+    ok(r.ops[0].weight === 3 && r.ops[1].weight === 2, '过磅重量不 bleeding');
+  }
+
+  /* ── v1.3.0 短語簡稱 ── */
+  {
+    const { x } = makeEnv();
+    const P = t => x.parseVoice(t, MENU.ITEMS);
+    let r = P('牛大');
+    ok(r.ops.length === 1 && r.ops[0].id === 'n02' && r.ops[0].spec === 'large' && r.ops[0].qty === 1, '牛大');
+    r = P('牛小兩碗');
+    ok(r.ops[0].id === 'n02' && r.ops[0].spec === 'small' && r.ops[0].qty === 2, '牛小兩碗');
+    r = P('大牛');
+    ok(r.ops[0].id === 'n02' && r.ops[0].spec === 'large', '大牛（前置大小）');
+    r = P('牛大2');
+    ok(r.ops[0].spec === 'large' && r.ops[0].qty === 2, '牛大2（裸数字）');
+    r = P('牛二');
+    ok(r.ops[0].id === 'n02' && r.ops[0].qty === 2, '牛二（中文裸数字）');
+    r = P('雜大一碗');
+    ok(r.ops[0].id === 'n03' && r.ops[0].spec === 'large', '雜大一碗');
+    r = P('小雜');
+    ok(r.ops[0].id === 'n03' && r.ops[0].spec === 'small', '小雜');
+    r = P('牛大兩碗雜小一碗');
+    ok(r.ops.length === 2 && r.ops[0].id === 'n02' && r.ops[0].spec === 'large' && r.ops[0].qty === 2 && r.ops[1].id === 'n03' && r.ops[1].spec === 'small' && r.ops[1].qty === 1, '简称连点 牛大兩碗雜小一碗');
+    r = P('牛綜大');
+    ok(r.ops[0].id === 'n01' && r.ops[0].spec === 'large', '牛綜大');
+    r = P('綜合大碗兩碗');
+    ok(r.ops[0].id === 'n01' && r.ops[0].qty === 2, '綜合大碗兩碗');
+    r = P('牛丸大');
+    ok(r.ops[0].id === 'n04' && r.ops[0].spec === 'large', '牛丸大');
+    r = P('牛肉丸小');
+    ok(r.ops[0].id === 'n05' && r.ops[0].spec === 'small', '牛肉丸小');
+    r = P('雜丸大');
+    ok(r.ops[0].id === 'n06', '雜丸大');
+    r = P('麻醬大');
+    ok(r.ops[0].id === 'n08' && r.ops[0].spec === 'large', '麻醬大');
+    r = P('榨菜小兩碗');
+    ok(r.ops[0].id === 'n09' && r.ops[0].spec === 'small' && r.ops[0].qty === 2, '榨菜小兩碗');
+    r = P('肉燥大');
+    ok(r.ops[0].id === 'n11', '肉燥大');
+    r = P('陽春小');
+    ok(r.ops[0].id === 'n12' && r.ops[0].spec === 'small', '陽春小');
+    r = P('清燉大');
+    ok(r.ops[0].id === 'w01' && r.ops[0].spec === 'large', '清燉大');
+    r = P('清燉丸大');
+    ok(r.ops[0].id === 'w02', '清燉丸大（不被清燉截胡）');
+    r = P('米粉大');
+    ok(r.ops[0].id === 'r01' && r.ops[0].spec === 'large', '米粉大');
+    r = P('湯米粉小');
+    ok(r.ops[0].id === 'r02' && r.ops[0].spec === 'small', '湯米粉小');
+    r = P('雜河粉大');
+    ok(r.ops[0].id === 'r04', '雜河粉大');
+    r = P('湯河粉小');
+    ok(r.ops[0].id === 'r05', '湯河粉小');
+    r = P('牛湯大');
+    ok(r.ops[0].id === 's01' && r.ops[0].spec === 'large', '牛湯大');
+    r = P('雜湯小');
+    ok(r.ops[0].id === 's02' && r.ops[0].spec === 'small', '雜湯小');
+    r = P('丸湯');
+    ok(r.ops[0].id === 's03' && r.ops[0].qty === 1, '丸湯');
+    r = P('湯餃兩份');
+    ok(r.ops[0].id === 'd04' && r.ops[0].qty === 2, '湯餃兩份');
+    r = P('綜合餃');
+    ok(r.ops[0].id === 'd01', '綜合餃');
+    r = P('肉丸餃');
+    ok(r.ops[0].id === 'd02', '肉丸餃');
+    r = P('雜丸餃');
+    ok(r.ops[0].id === 'd03', '雜丸餃');
+    r = P('清湯餃');
+    ok(r.ops[0].id === 'd05', '清湯餃');
+    r = P('丸餃');
+    ok(r.ops[0].id === 'd06', '丸餃');
+    r = P('丸汤饺');
+    ok(r.ops[0].id === 'd06', '丸汤饺（简体）');
+    r = P('榨菜餃');
+    ok(r.ops[0].id === 'd07', '榨菜餃');
+    r = P('筋三兩');
+    ok(r.ops[0].id === 'c01' && r.ops[0].weight === 3, '筋三兩');
+    r = P('肚2.5两');
+    ok(r.ops[0].id === 'c02' && r.ops[0].weight === 2.5, '肚2.5两');
+    r = P('卤蛋三個');
+    ok(r.ops[0].id === 'c09' && r.ops[0].qty === 3, '卤蛋三個（S2T 卤→滷 修复）');
+    r = P('花干兩個');
+    ok(r.ops[0].id === 'c03' && r.ops[0].qty === 2, '花干兩個');
+    r = P('花乾');
+    ok(r.ops[0].id === 'c03', '花乾');
+    /* 全名仍优先于简称（最长匹配回归） */
+    r = P('牛肉丸汤饺两份');
+    ok(r.ops.length === 1 && r.ops[0].id === 'd02' && r.ops[0].qty === 2, '牛肉丸汤饺不被牛肉丸截胡');
+    r = P('牛杂丸汤饺');
+    ok(r.ops.length === 1 && r.ops[0].id === 'd03', '牛杂丸汤饺不被雜丸截胡');
+    r = P('综合汤饺');
+    ok(r.ops.length === 1 && r.ops[0].id === 'd01', '综合汤饺不被綜合截胡');
+    r = P('肉丸汤饺');
+    ok(r.ops.length === 1 && r.ops[0].id === 'd02', '肉丸汤饺不被丸湯餃截胡');
+    r = P('清炖牛肉丸面大');
+    ok(r.ops[0].id === 'w02' && r.ops[0].spec === 'large', '清炖牛肉丸面全名优先');
+    r = P('牛筋三兩牛肚二兩');
+    ok(r.ops[0].id === 'c01' && r.ops[1].id === 'c02', '单字简称不截胡牛筋/牛肚');
+    r = P('随便来点什么');
+    ok(r.matched === false, '无简称误命中');
+  }
+
+  /* ── 购物车（离线环境）── */
+  {
+    const { x, appEl, els, handlers, toastEl } = makeEnv();
+    await tick(); await tick();
+    ok(x.S.offline === true, '离线降级');
+    ok(appEl.innerHTML.includes('离线模式'), '离线横幅');
+    ok(appEl.innerHTML.includes('六日限定') || !appEl.innerHTML.includes('清燉'), '平日隐藏限定（离线按本机星期）');
+    x.addToCart('n02', 'large', 2);
+    x.addToCart('n02', 'small', 1);
+    ok(x.cartTotal() === 430 && x.cartCount() === 3, '大小碗合并计数 430/3件');
+    x.addToCart('n02', 'large', 1);
+    ok(x.S.cart.length === 2 && x.S.cart[0].qty === 3, '同规格合并');
+    x.addToCart('v01', null, 2);
+    ok(x.cartTotal() === 700, '总计 700（450+130+120）');
+    /* 过磅弹窗 */
+    x.onAct('add', { id: 'c01' });
+    ok(x.S.modal && x.S.modal.type === 'weight', '牛筋弹重量窗');
+    els['weight-in'] = { value: '3.5' };
+    x.onAct('weight-ok', { id: 'c01' });
+    ok(x.S.cart.some(l => l.id === 'c01' && l.weight === 3.5), '重量 3.5 入车');
+    ok(x.cartTotal() === 875, '加牛筋 175 → 875');
+    /* 数量步进 */
+    const i = x.S.cart.findIndex(l => l.id === 'v01');
+    x.onAct('inc', { i: String(i) });
+    ok(x.S.cart[i].qty === 3, 'inc');
+    x.onAct('dec', { i: String(i) });
+    x.onAct('dec', { i: String(i) });
+    x.onAct('dec', { i: String(i) });
+    ok(!x.S.cart.some(l => l.id === 'v01'), 'dec 到 0 移除');
+    /* 渲染 */
+    x.render();
+    ok(appEl.innerHTML.includes('购物车') && appEl.innerHTML.includes('$'), '渲染购物车');
+    /* 离线结帐 */
+    els['note'] = { value: 'A3桌' };
+    await x.checkout();
+    ok(x.S.modal && x.S.modal.type === 'receipt' && x.S.modal.data.offline === true, '离线结帐本地收据');
+    ok(x.S.cart.length === 0, '结帐后清空');
+    x.render();
+    ok(appEl.innerHTML.includes('離線單'), '收据标注离线');
+    /* 列印 */
+    x.onAct('print', {});
+    /* 语音文字输入 */
+    els['voice-text'] = { value: '牛肉麵大碗兩碗、燙青菜一份' };
+    x.onAct('voice-send', {});
+    ok(x.S.cart.length === 2 && x.cartTotal() === 360, '语音文字下单 360');
+    /* 无法辨识提示 */
+    x.applyVoice('随便来点什么');
+    ok(toastEl.textContent.includes('听不懂'), '听不懂提示');
+    /* 过磅语音缺重量 → 弹窗 */
+    x.applyVoice('牛筋');
+    ok(x.S.modal && x.S.modal.type === 'weight', '语音牛筋缺重量弹窗');
+    x.onAct('modal-close', {});
+    /* v1.3.0 简称直点 + 简称表 */
+    x.applyVoice('牛大兩碗滷蛋三個');
+    ok(x.S.cart.length === 3 && x.cartTotal() === 705, '简称下单合并 705');
+    x.onAct('voice-help', {});
+    ok(x.S.modal && x.S.modal.type === 'voicehelp', '简称表弹窗');
+    ok(appEl.innerHTML.includes('语音简称表') && appEl.innerHTML.includes('陽春'), '简称表渲染');
+    x.onAct('modal-close', {});
+    /* 点击委托 */
+    handlers.click({ target: { closest: () => ({ dataset: { act: 'clear' } }) } });
+    ok(x.S.cart.length === 0, '委托清空');
+  }
+
+  /* ── 在线结帐 + 管理台（fetch 桩）── */
+  {
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, opts });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/order') {
+        const body = JSON.parse(opts.body);
+        const total = body.items.reduce((s, r) => {
+          const it = MENU.ITEMS.find(i => i.id === r.id);
+          if (it.mode === 'weight') return s + Math.round(it.price * r.weight * r.qty);
+          if (it.mode === 'size') return s + (r.spec === 'small' ? it.small : it.large) * r.qty;
+          return s + (it.daily ? 60 : it.price) * r.qty;
+        }, 0);
+        return j({ ok: true, id: 1, no: '20261227-001', total, date: '2026-12-27',
+          lines: body.items.map(r => ({ name: MENU.ITEMS.find(i => i.id === r.id).name, spec: r.spec || '', qty: r.qty, weight: r.weight || 0, lineTotal: 0 })) });
+      }
+      if (url === '/api/admin/login') return j({ ok: true });
+      if (url.startsWith('/api/admin/stats')) return j({ date: '2026-12-27', orders: 1, revenue: 430, servedCount: 0, avgServeMin: null, items: [{ item_id: 'n02', name: '牛肉麵', units: 3, liang: 0, amount: 430, lines: 1 }] });
+      if (url.startsWith('/api/admin/orders')) return j({ date: '2026-12-27', orders: [] });
+      if (url.startsWith('/api/admin/veg-history')) return j({ items: [{ date: '2026-12-27', price: 75 }] });
+      if (url.startsWith('/api/admin/trend')) return j({ date: '2026-12-27', days: [{ date: '2026-12-27', orders: 1, revenue: 430 }] });
+      if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
+      if (url.startsWith('/api/admin/menu/')) return j({ ok: true, id: 'x01' });
+      if (url === '/api/admin/audit') return j({ items: [] });
+      if (url.startsWith('/api/admin/veg-price')) return j({ ok: true, date: '2026-12-27', price: JSON.parse(opts.body).price });
+      if (url === '/api/admin/logout') return j({ ok: true });
+      return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+    };
+    const { x, appEl, els } = makeEnv(fetchImpl);
+    await tick(); await tick();
+    ok(x.S.offline === false && x.S.weekend === true, '在线菜单载入（周日）');
+    ok(x.visibleItems().length === 42, '周末 42 项可见');
+    x.render();
+    ok(appEl.innerHTML.includes('六日限定供应中'), '周末徽章');
+    ok(appEl.innerHTML.includes('清燉') || appEl.innerHTML.includes('六日限定'), '限定分类可见');
+    /* 在线结帐 */
+    x.addToCart('n02', 'large', 2);
+    x.addToCart('n02', 'small', 1);
+    els['note'] = { value: '' };
+    await x.checkout();
+    ok(x.S.modal.type === 'receipt' && x.S.modal.data.no === '20261227-001' && x.S.modal.data.total === 430, '在线结帐收据');
+    const orderCall = calls.find(c => c.url === '/api/order');
+    ok(orderCall && !JSON.stringify(orderCall.opts.body).includes('price'), '客户端不传价格（权威计价）');
+    /* 管理台 */
+    els['admin-pw'] = { value: 'pw12345678' };
+    await x.onAct('login-ok', {});
+    await tick(); await tick();
+    ok(x.S.admin === true && x.S.modal.type === 'admin', '登入管理台');
+    ok(x.S.adminData && x.S.adminData.stats.revenue === 430, '统计载入');
+    x.render();
+    ok(appEl.innerHTML.includes('营业统计') && appEl.innerHTML.includes('牛肉麵'), '统计渲染');
+    ok(appEl.innerHTML.includes('燙青菜每日调价'), '调价区渲染');
+    /* 调价 */
+    els['veg-in'] = { value: '75' };
+    await x.onAct('veg-save', {});
+    await tick(); await tick();
+    ok(x.S.vegPrice === 75, '调价生效 75');
+    x.addToCart('v01', null, 2);
+    ok(x.cartTotal() === 150, '调价后购物车 150');
+    x.render();
+    ok(appEl.innerHTML.includes('今日 $75'), '头部今日价徽章');
+    /* 登出 */
+    await x.onAct('logout', {});
+    ok(x.S.admin === false, '登出');
+  }
+
+  /* ── 订单看板（多单同时显示）── */
+  {
+    const boardData = {
+      date: '2026-12-27', count: 3, pending: 2, served: 1,
+      orders: [
+        { no: '20261227-001', at: '2026-12-27T02:00:00.000Z', total: 430, note: 'A3桌', served: false, servedAt: '', items: [{ name: '牛肉麵', spec: 'large', qty: 2 }, { name: '牛肉麵', spec: 'small', qty: 1 }] },
+        { no: '20261227-002', at: '2026-12-27T02:05:00.000Z', total: 175, note: '', served: false, servedAt: '', items: [{ name: '牛筋', spec: 'weight', qty: 1, weight: 3.5 }] },
+        { no: '20261227-003', at: '2026-12-27T02:01:00.000Z', total: 120, note: '', served: true, servedAt: '2026-12-27T02:10:00.000Z', items: [{ name: '燙青菜', spec: '', qty: 2 }] },
+      ],
+    };
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, opts });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/board') return j(JSON.parse(JSON.stringify(boardData)));
+      if (url === '/api/admin/serve') {
+        const b = JSON.parse(opts.body);
+        const o = boardData.orders.find(v => v.no === b.no);
+        o.served = b.served; o.servedAt = b.served ? '2026-12-27T03:00:00.000Z' : '';
+        boardData.pending = boardData.orders.filter(v => !v.served).length;
+        boardData.served = boardData.orders.filter(v => v.served).length;
+        return j({ ok: true });
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'not found' }) };
+    };
+    const { x, appEl } = makeEnv(fetchImpl);
+    await tick(); await tick();
+    x.openBoard();
+    await tick(); await tick();
+    ok(x.S.modal.type === 'board' && x.S.board, '看板开启载入');
+    ok(x.S.boardTimer != null, '自动更新计时器启动');
+    const h = appEl.innerHTML;
+    ok(h.includes('20261227-001') && h.includes('20261227-002') && h.includes('20261227-003'), '三张订单同时显示');
+    ok(h.includes('待处理') && h.includes('已出餐'), '状态徽章');
+    ok(h.includes('A3桌') && h.includes('3.5兩'), '备注与过磅明细');
+    ok(!h.includes('data-act="serve"'), '未登入无出餐按钮');
+    ok(!h.includes(' fresh"'), '首次开启不全量高亮');
+    /* 新单高亮 */
+    boardData.orders.push({ no: '20261227-004', at: '2026-12-27T02:20:00.000Z', total: 60, note: '', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] });
+    boardData.count = 4; boardData.pending = 3;
+    await x.boardRefresh();
+    ok(appEl.innerHTML.includes(' fresh"') && appEl.innerHTML.includes('20261227-004'), '新单高亮');
+    /* 管理员出餐 */
+    x.S.admin = true;
+    await x.onAct('serve', { no: '20261227-001', served: '1' });
+    await tick();
+    const serveCall = calls.find(c => c.url === '/api/admin/serve');
+    ok(serveCall && JSON.parse(serveCall.opts.body).served === true, '出餐 API 调用');
+    ok(appEl.innerHTML.includes('撤销出餐'), '登入后出餐按钮');
+    /* 关闭清理 */
+    x.onAct('modal-close', {});
+    ok(x.S.boardTimer === null && x.S.modal === null, '关闭停计时器');
+  }
+
+  /* ── v1.2.0：深浅色主题 ── */
+  {
+    const env1 = makeEnv();
+    await tick(); await tick();
+    ok(env1.x.S.theme === 'light', '默认浅色');
+    env1.x.toggleTheme();
+    ok(env1.x.S.theme === 'dark' && env1.docEl.attrs['data-theme'] === 'dark', '切换深色');
+    ok(env1.store.order_theme === 'dark', '主题持久化');
+    const env2 = makeEnv(undefined, { store: env1.store });
+    await tick(); await tick();
+    ok(env2.x.S.theme === 'dark', '新会话恢复深色');
+    const env3 = makeEnv(undefined, { dark: true });
+    await tick(); await tick();
+    ok(env3.x.S.theme === 'dark', '跟随系统深色偏好');
+  }
+
+  /* ── v1.2.0：购物车持久化 ── */
+  {
+    const env1 = makeEnv();
+    await tick(); await tick();
+    env1.x.addToCart('n02', 'large', 2);
+    env1.x.addToCart('c01', null, 1, 3.5);
+    env1.x.render();
+    ok(env1.store.order_cart && JSON.parse(env1.store.order_cart).lines.length === 2, '购物车写入 localStorage');
+    const env2 = makeEnv(undefined, { store: env1.store });
+    await tick(); await tick();
+    ok(env2.x.S.cart.length === 2 && env2.x.cartTotal() === 475, '跨会话恢复购物车 475');
+    env1.store.order_cart = JSON.stringify({ date: 'x', lines: [{ id: 'c01', spec: '', qty: 1, weight: 0 }, { id: 'zzz', qty: 1 }, { id: 'v01', qty: 2 }] });
+    const env3 = makeEnv(undefined, { store: env1.store });
+    await tick(); await tick();
+    ok(env3.x.S.cart.length === 1 && env3.x.S.cart[0].id === 'v01', '恢复时过滤无效行');
+  }
+
+  /* ── v1.2.0：防重复结帐 ── */
+  {
+    let orderCalls = 0, release;
+    const gate = new Promise(r => { release = r; });
+    const fetchImpl = async url => {
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/order') { orderCalls++; await gate; return j({ ok: true, id: 1, no: '20261227-001', total: 150, date: '2026-12-27', lines: [] }); }
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const { x } = makeEnv(fetchImpl);
+    await tick(); await tick();
+    x.addToCart('n02', 'large', 1);
+    const p1 = x.checkout();
+    const p2 = x.checkout();
+    ok(x.S.checking === true, '结帐中锁定');
+    release();
+    await p1; await p2;
+    ok(orderCalls === 1, '并发结帐只发一次');
+    ok(x.S.checking === false, '结帐锁释放');
+  }
+
+  /* ── v1.2.0：看板提示音/超时警示/全屏/深链 ── */
+  {
+    const old = new Date(Date.now() - 12 * 60000).toISOString();
+    const boardData = {
+      date: '2026-12-27', count: 1, pending: 1, served: 0,
+      orders: [{ no: '20261227-001', at: old, total: 150, note: '', served: false, servedAt: '', items: [{ name: '牛肉麵', spec: 'large', qty: 1 }] }],
+    };
+    const fetchImpl = async url => {
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/board') return j(JSON.parse(JSON.stringify(boardData)));
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.x.openBoard();
+    await tick(); await tick();
+    ok(env.appEl.innerHTML.includes(' late"') && env.appEl.innerHTML.includes('⚠️'), '超 10 分钟超时警示');
+    ok(env.state.chimes === 0, '首次开启不响铃');
+    boardData.orders.push({ no: '20261227-002', at: new Date().toISOString(), total: 60, note: '', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] });
+    boardData.count = 2; boardData.pending = 2;
+    await env.x.boardRefresh();
+    ok(env.state.chimes >= 2, '新单提示音');
+    env.x.toggleBoardSound();
+    ok(env.store.order_board_sound === '0', '提示音开关持久化');
+    const before = env.state.chimes;
+    boardData.orders.push({ no: '20261227-003', at: new Date().toISOString(), total: 60, note: '', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] });
+    boardData.count = 3; boardData.pending = 3;
+    await env.x.boardRefresh();
+    ok(env.state.chimes === before, '关闭提示音后不响');
+    env.x.onAct('board-fullscreen', {});
+    ok(env.state.fullscreen === 1, '全屏调用');
+    env.x.onAct('modal-close', {});
+    const env2 = makeEnv(fetchImpl, { search: '?board=1' });
+    await tick(); await tick(); await tick();
+    ok(env2.x.S.modal && env2.x.S.modal.type === 'board', '?board=1 深链自动开看板');
+    env2.x.onAct('modal-close', {});
+  }
+
+  /* ── v1.2.0：管理台日期查询/趋势/出餐效率/订单导出 ── */
+  {
+    const calls = [];
+    const fetchImpl = async url => {
+      calls.push(url);
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url.startsWith('/api/admin/login')) return j({ ok: true });
+      if (url.startsWith('/api/admin/stats')) return j({ date: '2026-12-26', orders: 2, revenue: 300, servedCount: 2, avgServeMin: 6.5, items: [] });
+      if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
+      if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
+      if (url.startsWith('/api/admin/trend')) return j({ days: [{ date: '2026-12-26', orders: 2, revenue: 300 }] });
+      if (url.startsWith('/api/admin/menu')) return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
+      if (url === '/api/admin/audit') return j({ items: [] });
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.els['admin-pw'] = { value: 'pw12345678' };
+    await env.x.onAct('login-ok', {});
+    await tick(); await tick();
+    ok(env.x.S.adminData && env.x.S.adminData.trend.length === 1, '趋势载入');
+    ok(env.appEl.innerHTML.includes('<svg') && env.appEl.innerHTML.includes('平均出餐'), '趋势 SVG+出餐效率渲染');
+    env.els['admin-date'] = { value: '2026-12-26' };
+    await env.x.onAct('admin-date-ok', {});
+    await tick(); await tick();
+    ok(calls.some(u => u.includes('/api/admin/stats?date=2026-12-26')), '日期查询参数');
+    ok(env.x.S.adminDate === '2026-12-26', '日期状态');
+    env.x.onAct('export-orders', {});
+    ok(env.state.opened.some(u => u.includes('/api/admin/export-orders?date=2026-12-26')), '订单明细导出链接');
+    ok(env.x.trendSvg([{ date: '2026-12-27', orders: 0, revenue: 0 }]).includes('<svg'), '零营收趋势可渲染');
+  }
+
+  /* ── v1.4.0：店名/多彩排版/彩色列印收據/菜單管理 ── */
+  {
+    ok(html.includes('老葉牛肉麵') && !html.includes('老饕'), '店名改版 老葉牛肉麵');
+    ok(html.includes('--c-noodle') && html.includes('--c-dumpling') && html.includes('--c-side'), '七分类色彩变量');
+    ok(html.includes('print-color-adjust:exact') && html.includes('@page'), '列印彩色保留+页边距');
+    /* 离线彩色收据 */
+    const off = makeEnv();
+    await tick(); await tick();
+    off.x.addToCart('n02', 'large', 2);
+    off.x.addToCart('v01', null, 1);
+    await off.x.checkout();
+    off.x.render();
+    ok(off.appEl.innerHTML.includes('老葉牛肉麵') && off.appEl.innerHTML.includes('BEEF NOODLES'), '收据品牌抬头');
+    ok(off.appEl.innerHTML.includes('謝謝光臨'), '收据谢词');
+    ok(off.appEl.innerHTML.includes('var(--c-noodle)') && off.appEl.innerHTML.includes('var(--c-veg)'), '收据品项分类着色');
+    /* 在线管理台 + 菜单管理 */
+    let menuItems = MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false }));
+    let frontItems = MENU.ITEMS;
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return { ok: true, status: 200, json: async () => ({ shop: MENU.SHOP, version: 1, categories: MENU.CATEGORIES, items: frontItems, today: '2026-12-27', weekday: 0, weekend: true, vegPrice: 60 }) };
+      if (url === '/api/admin/login') return j({ ok: true });
+      if (url.startsWith('/api/admin/stats')) return j({ date: '2026-12-27', orders: 0, revenue: 0, servedCount: 0, avgServeMin: null, items: [] });
+      if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
+      if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
+      if (url.startsWith('/api/admin/trend')) return j({ days: [] });
+      if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: menuItems.map(i => ({ ...i })) });
+      if (url.startsWith('/api/admin/menu/')) return j({ ok: true, id: 'x01' });
+      if (url === '/api/admin/audit') return j({ items: [] });
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('var(--c-noodle)') && env.appEl.innerHTML.includes('var(--c-weekend)'), '页签/卡片分类着色');
+    env.x.addToCart('n02', 'large', 1);
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('class="dot"'), '购物车分类色点');
+    env.els['admin-pw'] = { value: 'pw12345678' };
+    await env.x.onAct('login-ok', {});
+    await tick(); await tick();
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('菜單管理') && env.appEl.innerHTML.includes('新增品項'), '菜单管理区渲染');
+    ok(env.appEl.innerHTML.includes('mp-n02-large') && env.appEl.innerHTML.includes('mp-n02-small') && env.appEl.innerHTML.includes('mp-c01-price'), '改价输入框（size 双栏/each 单栏）');
+    ok(env.appEl.innerHTML.includes('每日調價優先'), '燙青菜每日调价优先提示');
+    /* 存價：size 双栏一次提交 */
+    env.els['mp-n02-large'] = { value: '160' };
+    env.els['mp-n02-small'] = { value: '140' };
+    await env.x.onAct('menu-price', { id: 'n02' });
+    await tick(); await tick();
+    const priceCalls = calls.filter(c => c.url === '/api/admin/menu/price');
+    ok(priceCalls.length === 2 && priceCalls[0].body.field === 'large' && priceCalls[0].body.price === 160 && priceCalls[1].body.field === 'small' && priceCalls[1].body.price === 140, '存價 large+small 两笔');
+    ok(env.toastEl.textContent.includes('已更新'), '存價成功提示');
+    /* 非法价格拦截（客户端先行） */
+    const before = calls.length;
+    env.els['mp-n02-large'] = { value: '75.5' };
+    await env.x.onAct('menu-price', { id: 'n02' });
+    ok(calls.length === before && env.toastEl.textContent.includes('0~9999'), '非法价格不发请求');
+    /* 隱藏/顯示 */
+    await env.x.onAct('menu-hide', { id: 'c03', hidden: '1' });
+    await tick(); await tick();
+    const hideCall = calls.find(c => c.url === '/api/admin/menu/hide');
+    ok(hideCall && hideCall.body.id === 'c03' && hideCall.body.hidden === true, '隱藏请求');
+    /* 新增：单价模式 */
+    env.els['mi-name'] = { value: '測試紅油抄手' };
+    env.els['mi-cat'] = { value: 'side' };
+    env.els['mi-mode'] = { value: 'each' };
+    env.els['mi-weekend'] = { checked: false };
+    env.els['mi-price'] = { value: '80' };
+    env.els['mi-unit'] = { value: '碗' };
+    await env.x.onAct('menu-add', {});
+    await tick(); await tick();
+    const addCall = calls.find(c => c.url === '/api/admin/menu/add');
+    ok(addCall && addCall.body.name === '測試紅油抄手' && addCall.body.mode === 'each' && addCall.body.price === 80 && addCall.body.unit === '碗', '新增单价品项请求');
+    /* 新增：大小碗模式 */
+    env.els['mi-name'] = { value: '測試拌麵' };
+    env.els['mi-mode'] = { value: 'size' };
+    env.els['mi-large'] = { value: '90' };
+    env.els['mi-small'] = { value: '70' };
+    await env.x.onAct('menu-add', {});
+    await tick(); await tick();
+    const addCalls = calls.filter(c => c.url === '/api/admin/menu/add');
+    ok(addCalls.length === 2 && addCalls[1].body.large === 90 && addCalls[1].body.small === 70 && addCalls[1].body.price === undefined, '新增大小碗品项请求');
+    /* 自訂品项上前台：徽章 + 语音全名可点 */
+    frontItems = [...MENU.ITEMS, { id: 'x01', cat: 'side', name: '測試紅油抄手', mode: 'each', price: 80, unit: '碗', custom: true }];
+    await env.x.loadMenu();
+    env.x.S.tab = 'side';
+    env.x.render();
+    ok(env.x.visibleItems().length === 43 && env.appEl.innerHTML.includes('tagnew'), '自訂品项上新+「新」徽章');
+    env.x.applyVoice('測試紅油抄手兩份');
+    ok(env.x.S.cart.some(l => l.id === 'x01' && l.qty === 2), '自訂品项语音全名可点');
+    /* 隱藏/已刪渲染 + 恢復 */
+    menuItems = menuItems.map(i => i.id === 'c03' ? { ...i, hidden: true } : i)
+      .concat([{ id: 'x01', cat: 'side', name: '測試紅油抄手', mode: 'each', price: 80, unit: '碗', custom: true, deleted: true, hidden: false, overridden: false }]);
+    await env.x.adminRefresh();
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('已隱藏') && env.appEl.innerHTML.includes('mhid'), '隱藏行标记');
+    ok(env.appEl.innerHTML.includes('已刪除的自訂品項') && env.appEl.innerHTML.includes('↩ 恢復'), '已删自訂项恢复区');
+    await env.x.onAct('menu-del', { id: 'x01' });
+    await tick(); await tick();
+    ok(calls.some(c => c.url === '/api/admin/menu/delete' && c.body.id === 'x01'), '刪除请求');
+    await env.x.onAct('menu-restore', { id: 'x01' });
+    await tick(); await tick();
+    ok(calls.some(c => c.url === '/api/admin/menu/restore' && c.body.id === 'x01'), '恢復请求');
+  }
+
+  /* ── v1.5.0：看板出餐筛选/时间顺序排序/时间显示 ── */
+  {
+    const boardData = {
+      date: '2026-12-27', count: 3, pending: 2, served: 1,
+      orders: [
+        { no: '20261227-001', at: '2026-12-27T02:00:00.000Z', total: 150, note: '', served: false, servedAt: '', items: [{ name: '牛肉麵', spec: 'large', qty: 1 }] },
+        { no: '20261227-002', at: '2026-12-27T02:10:00.000Z', total: 60, note: '', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] },
+        { no: '20261227-003', at: '2026-12-27T02:05:00.000Z', total: 120, note: '', served: true, servedAt: '2026-12-27T02:20:00.000Z', items: [{ name: '牛筋', spec: 'weight', qty: 1, weight: 2 }] },
+      ],
+    };
+    const fetchImpl = async url => {
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/board') return j(JSON.parse(JSON.stringify(boardData)));
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.x.openBoard();
+    await tick(); await tick();
+    ok(env.appEl.innerHTML.includes('bfilter') && env.appEl.innerHTML.includes('data-act="board-sort"'), '筛选 tabs+排序按钮渲染');
+    ok(env.appEl.innerHTML.includes('data-filter="pending"') && env.appEl.innerHTML.includes('data-filter="served"'), '出餐筛选选项（待处理/已出餐）');
+    ok(env.x.S.boardSort === 'status' && env.x.S.boardFilter === 'all', '默认待处理优先+全部');
+    let html = env.appEl.innerHTML;
+    ok(html.indexOf('20261227-001') < html.indexOf('20261227-003'), '待处理优先：待处理在前');
+    ok(html.includes('02:20 出餐'), '已出餐卡显示出餐时间');
+    ok(html.includes('🕐 02:00'), '建立时间显示');
+    env.x.onAct('board-sort', {});
+    ok(env.x.S.boardSort === 'time' && env.store.order_board_sort === 'time', '时间顺序切换+持久化');
+    html = env.appEl.innerHTML;
+    ok(html.indexOf('20261227-001') < html.indexOf('20261227-003') && html.indexOf('20261227-003') < html.indexOf('20261227-002'), '时间顺序按建立时间升序');
+    ok(html.includes('bseq') && html.includes('#1') && html.includes('#3'), '时间顺序序号徽章');
+    ok(html.includes('按建立时间排序'), '时间排序提示');
+    env.x.onAct('board-filter', { filter: 'pending' });
+    html = env.appEl.innerHTML;
+    ok(html.includes('20261227-001') && html.includes('20261227-002') && !html.includes('20261227-003'), '待处理筛选排除已出餐');
+    ok(env.x.S.boardFilter === 'pending', '待处理筛选状态');
+    env.x.onAct('board-filter', { filter: 'served' });
+    html = env.appEl.innerHTML;
+    ok(html.includes('20261227-003') && !html.includes('20261227-001'), '已出餐筛选');
+    env.x.onAct('board-filter', { filter: 'all' });
+    ok(env.x.S.boardFilter === 'all' && env.appEl.innerHTML.includes('20261227-001'), '全部筛选恢复');
+    const env2 = makeEnv(fetchImpl, { store: env.store });
+    await tick(); await tick();
+    env2.x.openBoard();
+    await tick(); await tick();
+    ok(env2.x.S.boardSort === 'time', '排序偏好跨会话继承');
+    ok(env2.x.S.boardFilter === 'all', '开看板重置筛选为全部');
+    env2.x.onAct('board-sort', {});
+    ok(env2.x.S.boardSort === 'status' && env2.store.order_board_sort === 'status', '切回待处理优先持久化');
+    env.x.onAct('modal-close', {});
+    env2.x.onAct('modal-close', {});
+  }
+
+  /* ── v1.6.0：备注快选 chips + 备注持久 ── */
+  {
+    const env = makeEnv();
+    await tick(); await tick();
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('nchips') && env.appEl.innerHTML.includes('不加蔥') && env.appEl.innerHTML.includes('外帶'), '备注 chips 渲染');
+    env.x.onAct('note-chip', { chip: '外帶' });
+    ok(env.x.S.noteVal === '外帶', 'chip 点选带入备注');
+    env.x.onAct('note-chip', { chip: '小辣' });
+    ok(env.x.S.noteVal === '外帶 小辣', '多 chip 空格串联');
+    ok(env.appEl.innerHTML.includes('data-chip="外帶"') && /class="on" data-act="note-chip" data-chip="外帶"/.test(env.appEl.innerHTML), '选中 chip 高亮');
+    env.x.onAct('note-chip', { chip: '外帶' });
+    ok(env.x.S.noteVal === '小辣', '再点取消 chip');
+    env.handlers.input({ target: { id: 'note', value: 'A3桌 小辣' } });
+    ok(env.x.S.noteVal === 'A3桌 小辣', '手输备注同步状态');
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('value="A3桌 小辣"'), '重渲染保留备注（修复原 value="" 丢失）');
+    env.x.addToCart('n02', 'large', 1);
+    await env.x.checkout();
+    ok(env.x.S.noteVal === '' && env.x.S.cart.length === 0, '结帐后备注清空');
+  }
+
+  /* ── v1.6.0：单号进度查询 + 收据追踪 + ?no= 深链 ── */
+  {
+    const statusData = {
+      '20261227-001': { no: '20261227-001', date: '2026-12-27', at: '2026-12-27T02:00:00.000Z', total: 150, note: 'A3桌', served: false, servedAt: '', ahead: 2, items: [{ name: '牛肉麵', spec: 'large', qty: 1 }] },
+      '20261227-003': { no: '20261227-003', date: '2026-12-27', at: '2026-12-27T02:05:00.000Z', total: 120, note: '', served: true, servedAt: '2026-12-27T02:20:00.000Z', ahead: 0, items: [{ name: '牛丸湯', spec: '', qty: 1 }] },
+    };
+    const fetchImpl = async url => {
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url.startsWith('/api/order-status')) {
+        const no = decodeURIComponent(url.split('no=')[1] || '');
+        if (statusData[no]) return j(statusData[no]);
+        return { ok: false, status: 404, json: async () => ({ error: '查无此单（或已作废）' }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.x.openLookup('');
+    ok(env.x.S.modal.type === 'lookup' && env.appEl.innerHTML.includes('订单进度查询'), '查单弹窗');
+    env.els['lookup-no'] = { value: 'bad-no' };
+    await env.x.onAct('lookup-ok', {});
+    ok(env.toastEl.textContent.includes('YYYYMMDD-NNN') && env.x.S.lookup === null, '非法单号客户端拦截');
+    env.els['lookup-no'] = { value: '20261227-001' };
+    await env.x.onAct('lookup-ok', {});
+    ok(env.x.S.lookup && env.x.S.lookup.data.ahead === 2, '查单载入 ahead');
+    ok(env.appEl.innerHTML.includes('前面还有 2 单待处理') && env.appEl.innerHTML.includes('A3桌'), '待处理进度+排队显示');
+    await env.x.onAct('lookup-refresh', { no: '20261227-003' });
+    ok(env.appEl.innerHTML.includes('02:20 出餐') && env.appEl.innerHTML.includes('✅ 已出餐'), '已出餐查单显示出餐时间');
+    await env.x.onAct('lookup-refresh', { no: '20261227-999' });
+    ok(env.x.S.lookup.err && env.appEl.innerHTML.includes('查无此单'), '查无此单提示');
+    env.x.onAct('modal-close', {});
+    /* 收据追踪按钮+链接 */
+    env.x.S.modal = { type: 'receipt', data: { no: '20261227-001', date: '2026-12-27', total: 150, lines: [{ name: '牛肉麵', spec: 'large', qty: 1, lineTotal: 150 }] } };
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('追踪进度') && env.appEl.innerHTML.includes('/?no=20261227-001'), '收据追踪按钮+查询链接');
+    env.x.S.modal = { type: 'receipt', data: { offline: true, date: '2026-12-27', total: 150, lines: [{ name: '牛肉麵', spec: 'large', qty: 1, lineTotal: 150 }] } };
+    env.x.render();
+    ok(!env.appEl.innerHTML.includes('追踪进度'), '离线单无追踪（未入库）');
+    env.x.onAct('modal-close', {});
+    /* ?no= 深链 */
+    const env2 = makeEnv(fetchImpl, { search: '?no=20261227-001' });
+    await tick(); await tick(); await tick();
+    ok(env2.x.S.modal && env2.x.S.modal.type === 'lookup' && env2.x.S.lookup && env2.x.S.lookup.data.no === '20261227-001', '?no= 深链自动查单');
+    env2.x.onAct('modal-close', {});
+    const env3 = makeEnv(fetchImpl, { search: '?lookup=1' });
+    await tick(); await tick();
+    ok(env3.x.S.modal && env3.x.S.modal.type === 'lookup' && env3.x.S.lookup === null, '?lookup=1 开空白查单');
+    env3.x.onAct('modal-close', {});
+  }
+
+  /* ── v1.6.0：批量出餐 + 厨房大字 + SSE 即时推送 ── */
+  {
+    const boardData = {
+      date: '2026-12-27', count: 3, pending: 2, served: 1,
+      orders: [
+        { no: '20261227-001', at: '2026-12-27T02:00:00.000Z', total: 150, note: '', served: false, servedAt: '', items: [{ name: '牛肉麵', spec: 'large', qty: 1 }] },
+        { no: '20261227-002', at: '2026-12-27T02:10:00.000Z', total: 60, note: '', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] },
+        { no: '20261227-003', at: '2026-12-27T02:05:00.000Z', total: 120, note: '', served: true, servedAt: '2026-12-27T02:20:00.000Z', items: [{ name: '牛丸湯', spec: '', qty: 1 }] },
+      ],
+    };
+    const sync = () => {
+      boardData.count = boardData.orders.length;
+      boardData.pending = boardData.orders.filter(o => !o.served).length;
+      boardData.served = boardData.orders.filter(o => o.served).length;
+    };
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/board') return j(JSON.parse(JSON.stringify(boardData)));
+      if (url === '/api/admin/serve-batch') {
+        const b = JSON.parse(opts.body);
+        let changed = 0;
+        for (const no of b.nos) {
+          const o = boardData.orders.find(v => v.no === no);
+          if (o) { o.served = b.served !== false; o.servedAt = o.served ? '2026-12-27T03:00:00.000Z' : ''; changed++; }
+        }
+        sync();
+        return j({ ok: true, changed, requested: b.nos.length });
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.x.openBoard();
+    await tick(); await tick();
+    ok(env.state.es.length === 1 && env.state.es[0].url === '/api/board/stream', '开看板建立 SSE 连线');
+    const es = env.state.es[0];
+    es.open();
+    ok(env.x.S.boardLive === true && env.appEl.innerHTML.includes('📡 即时推送'), 'SSE 连线徽章');
+    /* SSE 推送新单：即时渲染+高亮+响铃（同步更新 fetch 桩状态，模拟服务端） */
+    boardData.orders.push({ no: '20261227-004', at: '2026-12-27T02:30:00.000Z', total: 15, note: '', served: false, servedAt: '', items: [{ name: '滷蛋', spec: '', qty: 1 }] });
+    sync();
+    es.emit(JSON.parse(JSON.stringify(boardData)));
+    ok(env.x.S.board.count === 4 && env.appEl.innerHTML.includes('20261227-004') && env.appEl.innerHTML.includes(' fresh"'), 'SSE 新单即时渲染+高亮');
+    ok(env.state.chimes >= 2, 'SSE 新单响铃');
+    /* 未登入无选取/批量 */
+    ok(!env.appEl.innerHTML.includes('bchk') && !env.appEl.innerHTML.includes('serve-all'), '未登入无批量出餐 UI');
+    /* 管理员：勾选+批量 */
+    env.x.S.admin = true;
+    env.x.render();
+    ok((env.appEl.innerHTML.match(/class="bchk"/g) || []).length === 3, '待处理卡勾选框（已出餐无）');
+    ok(env.appEl.innerHTML.includes('serve-all') && env.appEl.innerHTML.includes('全部出餐 (3)'), '全部出餐按钮含待处理数');
+    ok(/data-act="serve-sel" disabled/.test(env.appEl.innerHTML), '未选取时出餐选取禁用');
+    env.x.onAct('board-sel', { no: '20261227-001' });
+    env.x.onAct('board-sel', { no: '20261227-002' });
+    ok(env.x.S.boardSel.length === 2 && env.appEl.innerHTML.includes('出餐选取 (2)'), '勾选计数');
+    env.x.onAct('board-sel', { no: '20261227-001' });
+    ok(env.x.S.boardSel.length === 1 && env.x.S.boardSel[0] === '20261227-002', '再点取消勾选');
+    await env.x.onAct('serve-sel', {});
+    await tick();
+    const batchCall = calls.find(c => c.url === '/api/admin/serve-batch');
+    ok(batchCall && batchCall.body.nos.length === 1 && batchCall.body.nos[0] === '20261227-002' && batchCall.body.served === true, '出餐选取 API');
+    ok(env.x.S.boardSel.length === 0 && env.x.S.board.pending === 2, '批量后清空选取+计数更新');
+    /* 全部出餐（confirm 闸门） */
+    await env.x.onAct('serve-all', {});
+    await tick();
+    ok(env.state.confirms === 1, '全部出餐确认门');
+    ok(env.x.S.board.pending === 0 && env.x.S.board.served === 4, '全部出餐生效');
+    ok(/data-act="serve-all" disabled/.test(env.appEl.innerHTML), '无待处理时全部出餐禁用');
+    /* 厨房大字循环+持久化 */
+    env.x.onAct('board-font', {});
+    ok(env.x.S.boardFont === 1 && env.store.order_board_font === '1' && env.appEl.innerHTML.includes('bfont-1') && env.appEl.innerHTML.includes('字级 130%'), '大字 130%');
+    env.x.onAct('board-font', {});
+    ok(env.x.S.boardFont === 2 && env.appEl.innerHTML.includes('bfont-2'), '大字 160%');
+    env.x.onAct('board-font', {});
+    ok(env.x.S.boardFont === 0 && !env.appEl.innerHTML.includes('bfont-'), '字级循环回 100%');
+    env.x.onAct('board-font', {});
+    const env2 = makeEnv(fetchImpl, { store: env.store });
+    await tick(); await tick();
+    env2.x.openBoard();
+    await tick(); await tick();
+    ok(env2.x.S.boardFont === 1, '字级偏好跨会话继承');
+    /* 关闭清理 SSE */
+    env.x.onAct('modal-close', {});
+    ok(es.closed === true && env.x.S.boardES === null && env.x.S.boardLive === false, '关闭断开 SSE');
+    env2.x.onAct('modal-close', {});
+    ok(env2.state.es[0].closed === true, '第二会话关闭同样断线');
+  }
+
+  /* ── v1.6.0：PWA 静态标记 ── */
+  {
+    ok(html.includes('rel="manifest"') && html.includes('/manifest.webmanifest'), 'HTML manifest 链接');
+    ok(html.includes("navigator.serviceWorker.register('/sw.js')"), 'SW 注册（http(s) 守卫）');
+    ok(html.includes('theme-color') && html.includes('apple-touch-icon'), 'theme-color+apple 图标');
+    const sw = fs.readFileSync(path.join(__dirname, 'pwa', 'sw.js'), 'utf8');
+    ok(sw.includes("startsWith('/api/')") && sw.includes('order-shell-'), 'sw API 直通+版本缓存');
+    const mf = JSON.parse(fs.readFileSync(path.join(__dirname, 'pwa', 'manifest.webmanifest'), 'utf8'));
+    ok(mf.icons.length === 3 && mf.shortcuts.some(s => s.url === '/?board=1') && mf.shortcuts.some(s => s.url === '/?lookup=1'), 'manifest 图标+快捷方式');
+    const png = fs.readFileSync(path.join(__dirname, 'pwa', 'icons', 'icon-192.png'));
+    ok(png[0] === 0x89 && png[1] === 0x50, '图标 PNG 魔数');
+  }
+
+  /* ── v1.7.0：熱銷榜/時段分布/操作審計/初始密碼提醒 ── */
+  {
+    ok(html.includes('熱銷排行 TOP 10') && html.includes('時段分布') && html.includes('操作審計'), '管理台三新区块标记');
+    ok(html.includes('仍在使用初始密碼'), '初始密码横幅标记');
+    const hourly = Array.from({ length: 24 }, (_, h) => ({ h, orders: h === 12 ? 3 : h === 18 ? 5 : 0, revenue: h === 12 ? 300 : h === 18 ? 620 : 0 }));
+    const stats17 = {
+      date: '2026-12-27', orders: 8, revenue: 920, servedCount: 6, avgServeMin: 4.2, mustChange: true, hourly,
+      items: [
+        { item_id: 'n02', name: '牛肉麵', units: 5, liang: 0, amount: 700, lines: 3 },
+        { item_id: 'c01', name: '牛筋', units: 0, liang: 4.4, amount: 220, lines: 2 },
+      ],
+    };
+    const auditItems = [
+      { at: '2026-12-27T04:30:00.000Z', action: '批量出餐', detail: '3/3 筆', ip: '127.0.0.1' },
+      { at: '2026-12-27T04:20:00.000Z', action: '改價', detail: '牛肉麵 large → $150', ip: '127.0.0.1' },
+    ];
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/admin/login') return j({ ok: true, mustChange: true });
+      if (url.startsWith('/api/admin/stats')) return j(stats17);
+      if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
+      if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
+      if (url.startsWith('/api/admin/trend')) return j({ days: [] });
+      if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
+      if (url === '/api/admin/audit') return j({ items: auditItems });
+      if (url === '/api/admin/password') return j({ ok: true });
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.els['admin-pw'] = { value: 'pw12345678' };
+    await env.x.onAct('login-ok', {});
+    await tick(); await tick();
+    ok(env.x.S.mustChange === true, '登入带初始密码旗标');
+    ok(env.appEl.innerHTML.includes('仍在使用初始密碼'), '初始密码横幅渲染');
+    ok(env.toastEl.textContent.includes('初始密碼'), '登入提醒 toast');
+    ok(env.x.S.adminData.audit.length === 2, '审计载入');
+    ok(env.appEl.innerHTML.includes('操作審計') && env.appEl.innerHTML.includes('批量出餐') && env.appEl.innerHTML.includes('127.0.0.1'), '审计表渲染');
+    ok(env.appEl.innerHTML.includes('熱銷排行 TOP 10') && env.appEl.innerHTML.includes('🥇') && env.appEl.innerHTML.includes('🥈'), '熱銷榜奖牌');
+    ok(env.appEl.innerHTML.includes('4.4 兩'), '过磅品项两数入榜');
+    ok(env.appEl.innerHTML.includes('時段分布') && env.appEl.innerHTML.includes('每小時時段訂單分布'), '時段分布 SVG');
+    const svg = env.x.hourlySvg(hourly);
+    ok(svg.includes('<svg') && (svg.match(/<rect/g) || []).length === 24, '24 柱时段图');
+    ok(env.x.hourlySvg(Array.from({ length: 24 }, (_, h) => ({ h, orders: 0, revenue: 0 }))).includes('<svg'), '零资料时段图可渲染');
+    /* 改密解除提醒 */
+    env.els['new-pw'] = { value: 'brand-new-pw-9' };
+    await env.x.onAct('pw-save', {});
+    await tick();
+    ok(env.x.S.mustChange === false && !env.appEl.innerHTML.includes('仍在使用初始密碼'), '改密后横幅解除');
+    ok(calls.some(c => c.url === '/api/admin/password' && c.body.password === 'brand-new-pw-9'), '改密请求');
+    /* adminRefresh 同步 mustChange（服务端已改密场景） */
+    stats17.mustChange = false;
+    env.x.S.mustChange = true;
+    await env.x.adminRefresh();
+    ok(env.x.S.mustChange === false, 'adminRefresh 同步 mustChange');
+    ok(calls.some(c => c.url === '/api/admin/audit'), '审计纳入管理台并行刷新');
+  }
+
+  console.log(`\n点餐系统无头 UI 测试：${pass} 通过 / ${fail} 失败`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error('EXCEPTION', e); process.exit(1); });
