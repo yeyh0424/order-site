@@ -1,6 +1,6 @@
 /* 老葉牛肉麵 PWA Service Worker — 僅外殼快取；/api/ 一律直通（菜單價格/看板/庫存須即時） */
 'use strict';
-const CACHE = 'order-shell-v1.9.0';
+const CACHE = 'order-shell-v2.0.0';
 const SHELL = ['/', '/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png'];
 
 self.addEventListener('install', e => {

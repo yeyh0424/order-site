@@ -31,7 +31,7 @@ async function req(method, p, body) {
     for (let i = 0; i < 60; i++) { try { if ((await fetch(BASE + '/api/health')).ok) { up = true; break; } } catch {} await new Promise(r => setTimeout(r, 250)); }
     ok(up, '启动');
     let r = await req('GET', '/api/health');
-    ok(r.data.version === '1.9.0', 'health 1.9.0');
+    ok(r.data.version === '2.0.0', 'health 2.0.0');
     r = await req('GET', '/api/menu');
     ok(r.data.biz && r.data.biz.enabled === false && r.data.biz.openNow === true, 'menu biz 默认全天');
     r = await req('POST', '/api/order', { items: [{ id: 'n02', spec: 'large', qty: 2 }], note: '搜尋測試甲', table: 'B2' });

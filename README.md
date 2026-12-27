@@ -4,7 +4,7 @@
 > A complete ordering system for a beef-noodle shop: QR-code ordering, voice ordering, a live kitchen board, and an admin console.
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-order.zzurvanaes.info-b3402a)](https://order.zzurvanaes.info)
-[![Version](https://img.shields.io/badge/Version-v1.9.0-b3402a)](https://order.zzurvanaes.info)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-b3402a)](https://order.zzurvanaes.info)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Zero Dependency](https://img.shields.io/badge/Dependencies-Zero-brightgreen)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A522%20(node%3Asqlite)-339933)
@@ -35,6 +35,13 @@
 - 🚫 **今日售完**：售罄品项徽章+禁点，跨日自动恢复供应
 - 🗣 **语音回读确认**：加入结果 speechSynthesis 朗读（可关持久化）+ 🎙 **连续聆听模式**（讲完一句继续点餐，`resultIndex` 只计新增防重复，按 ⏹ 结束）
 - 🕒 **营业时间**：休息中横幅+结帐暂停，到点自动开放（服务端每请求权威校验）
+- 🌐 **四语介面**：繁中 / 简中 / English / 日本語（113 键 I18N + 42 品项英日名 + 分类/单位多语；简中自动简转；语音点餐仍走中文）
+- 🔎 **菜单搜索**：跨分类即时过滤，繁/简/英/日名大小写不敏感 + ⭐ **常点收藏**（本地历史累计份数排序「常点」页签）
+- 📝 **单品项备注**：每碗独立 ≤20 字（收据/看板/CSV/厨房小票全链路）
+- 🎫 **取餐验证码**：4 位随机码，收据大字+看板+查单同步，凭码取餐
+- 📅 **预约取餐**：指定未来 HH:MM（营业窗口内），看板预约徽章按时段排序
+- ⏱ **60 秒犹豫期**：厨房开始制作前可一键自取消（取消密钥仅存记忆体，绝不进公开 API/localStorage）
+- 🈶 **无级字号**：80–160% 滑杆调整，跨会话记忆
 
 ### 厨房看板（`/?board=1`）
 - 📡 **SSE 即时推送**：新单/出餐/作废秒级到达；断线自动回退 8 秒轮询
@@ -44,6 +51,10 @@
 - 🍽 出餐筛选（全部/待处理/已出餐）+ 🕐 时间顺序排序 + 建立/出餐时间 + 已等分钟
 - 🔊 **厨房语音播报**：新单 MOSS 音色朗读（`/api/order-voice` 服务端派生文本+缓存+冷却+忙碌锁；离线 speechSynthesis 兜底，可关）
 - 📱 **屏幕常亮**（Wake Lock，切后台自动释放回前台重取）+ 📺 **TV 大字轮播**（6s 聚焦下一单+自动全屏+隐藏出餐控制）
+- 🧑‍🍳 **三态出餐**：待处理 → 制作中 → 可取餐（制作中锁定顾客自取消）
+- 📢 **一键叫号**：MOSS 朗读「取餐碼 X X X X 號的顧客，您的餐點好了」（speechSynthesis 兜底）
+- 🖨 **厨房小票**：80mm 热感纸风格列印（品项恒中文，含取餐码/预约/备注）
+- ⌨ **键盘快捷键**：↑↓ 选单 / Enter 出餐 / P 列印（输入框聚焦不拦截，TV 模式停用）
 
 ### 管理台（站长）
 - 🔐 scrypt 密码 + HMAC 会话 cookie（12h）+ IP 锁定（10 次失败锁 15 分钟）；初始密码首启随机生成写入 `runtime/initial-admin.txt`
@@ -58,6 +69,8 @@
 - 🍜 **品项 30 天趋势**：份数/两数/金额 SVG 柱状图
 - 🔎 **订单全文搜索**：单号/备注/品项名（LIKE 特殊字符转义，含作废单，≤50 笔）
 - 🕒 **营业时间设置**：HH:MM 窗口（不跨夜），窗口外自动暂停接单、到点自动开放（审计）
+- 📦 **备料建议**：近 4 周同星期几平均销量 ×1.1 向上取整（纯本地统计，份数/两数分列）
+- 🏪 **店家资讯**：电话/地址/地图连结/公告（footer + 收据 + OG 同步，地图连结限 http(s)）
 
 ## 🚀 快速开始
 
@@ -82,14 +95,14 @@ node server.cjs
 ## 🧪 测试
 
 ```bash
-node test1_menu.cjs      # 菜单建档一致性           55 断言
-node test2_api.cjs       # API 契约（临时 8821 实例） 246 断言
-node test3_ui.cjs        # 无头 UI（vm + DOM 桩）    342 断言
+node test1_menu.cjs      # 菜单建档一致性           70 断言
+node test2_api.cjs       # API 契约（临时 8821 实例） 314 断言
+node test3_ui.cjs        # 无头 UI（vm + DOM 桩）    458 断言
 node tools/qr-check.cjs  # QR 编码器 jsQR 解码回环    11 断言
 node tools/smoke-19.cjs  # v1.9.0 冒烟（临时 8822）   29 断言
 ```
 
-共 **643 项断言**（+QR 11+冒烟 29）。test2 自起独立实例+临时 runtime+mock MOSS（8823），绝不触碰生产数据；test3 以 vm 沙箱执行页面脚本（含 EventSource/confirm/localStorage/speechSynthesis/Notification/WakeLock/SpeechRecognition 桩）。
+共 **842 项断言**（+QR 11+冒烟 29）。test2 自起独立实例+临时 runtime+mock MOSS（8823），绝不触碰生产数据；test3 以 vm 沙箱执行页面脚本（含 EventSource/confirm/localStorage/speechSynthesis/Notification/WakeLock/SpeechRecognition 桩）。
 
 ## 🏗 架构
 
@@ -111,6 +124,7 @@ tools/smoke-19.cjs     月报/趋势/搜索/营业时间冒烟（临时实例自
 
 ## 📜 版本
 
+- **v2.0.0** 🌐 四语介面 + 🔎 菜单搜索/⭐ 常点收藏 + 📝 单品项备注 + 🎫 取餐验证码 + 📅 预约取餐 + ⏱ 60 秒自取消 + 🈶 无级字号 + 🧑‍🍳 三态出餐 + 📢 一键叫号 + 🖨 厨房小票 + ⌨ 看板快捷键 + 📦 备料建议 + 🏪 店家资讯
 - **v1.9.0** 🗣 语音回读确认 + 🎙 连续聆听 + 📊 月报环比 + 🍜 品项 30 天趋势 + 🔎 订单全文搜索 + 🕒 营业时间设置
 - **v1.8.0** 🔔 取餐通知 + 🧾 再来一单 + 🪑 内用桌号 + ⏱ 预计等待 + 🧾 收据 QR + 🚫 售罄管理 + 🔊 厨房语音播报 + 📱 常亮/📺 TV 轮播
 - **v1.7.0** 管理深化：🏆 热销 TOP 10 + 🕐 时段分析 + 🧾 操作审计 + 🔐 初始密码提醒
@@ -126,11 +140,11 @@ tools/smoke-19.cjs     月报/趋势/搜索/营业时间冒烟（临时实例自
 
 A zero-dependency ordering system for a beef-noodle shop, built on native Node (`node:http` + `node:sqlite` WAL) and a single-file frontend.
 
-- **Customer**: 42 items with server-authoritative pricing (size / per-item / by-weight), daily vegetable price, voice ordering (40 short aliases + Chinese numerals + spoken read-back confirmation + continuous-listening mode), persistent cart, reorder from local history, table numbers, ETA estimate, QR-coded receipts (zero-dependency encoder), sold-out badges with auto next-day recovery, business-hours banner with auto reopen, note quick-chips, color print receipts, order-progress lookup (`/?no=…`) with pickup notifications, installable PWA, dark/light themes, graceful offline mode.
-- **Kitchen board** (`/?board=1`): SSE live push with 8s-polling fallback, batch serving, MOSS-voice new-order announcements (speechSynthesis fallback), Wake Lock screen-on, TV big-font rotation, overdue pulse, chime, fullscreen, filter & chronological sort.
-- **Admin**: scrypt + HMAC session + IP lockout, initial-password reminder, menu management (price override / hide / custom items with soft-delete), sold-out control, daily pricing, revenue stats + top-10 + hourly SVG + 7-day trend + monthly report with MoM + per-item 30-day trend + full-text order search, business-hours window, 500-entry audit log (admin-only), CSV exports.
+- **Customer**: 42 items with server-authoritative pricing (size / per-item / by-weight), daily vegetable price, voice ordering (40 short aliases + Chinese numerals + spoken read-back confirmation + continuous-listening mode), persistent cart, reorder from local history, table numbers, ETA estimate, QR-coded receipts (zero-dependency encoder), sold-out badges with auto next-day recovery, business-hours banner with auto reopen, note quick-chips, color print receipts, order-progress lookup (`/?no=…`) with pickup notifications, installable PWA, dark/light themes, graceful offline mode. **v2.0.0**: four-language UI (zh-Hant / zh-Hans / English / Japanese, 113 i18n keys + per-item EN/JA names), cross-category menu search + favorites tab from local history, per-item notes (≤20 chars), 4-digit pickup code, scheduled pickup time, 60-second self-cancel window (cancel key never leaves memory), and a persistent 80–160% font-size slider.
+- **Kitchen board** (`/?board=1`): SSE live push with 8s-polling fallback, batch serving, MOSS-voice new-order announcements (speechSynthesis fallback), Wake Lock screen-on, TV big-font rotation, overdue pulse, chime, fullscreen, filter & chronological sort. **v2.0.0**: three-state workflow (pending → preparing → ready), one-tap MOSS pickup-number call-out, 80mm kitchen ticket printing (item names always in Chinese), and keyboard shortcuts (↑↓ / Enter / P).
+- **Admin**: scrypt + HMAC session + IP lockout, initial-password reminder, menu management (price override / hide / custom items with soft-delete), sold-out control, daily pricing, revenue stats + top-10 + hourly SVG + 7-day trend + monthly report with MoM + per-item 30-day trend + full-text order search, business-hours window, 500-entry audit log (admin-only), CSV exports. **v2.0.0**: prep advice (same-weekday 4-week average ×1.1, rounded up) and shop info settings (phone / address / map link / notice synced to footer, receipts and OG tags).
 
-Run `node server.cjs` (Node ≥ 22, no npm install). Tests: `node test1_menu.cjs && node test2_api.cjs && node test3_ui.cjs` — 643 assertions (plus `tools/qr-check.cjs` 11 and `tools/smoke-19.cjs` 29).
+Run `node server.cjs` (Node ≥ 22, no npm install). Tests: `node test1_menu.cjs && node test2_api.cjs && node test3_ui.cjs` — 842 assertions (plus `tools/qr-check.cjs` 11 and `tools/smoke-19.cjs` 29).
 
 ## License
 

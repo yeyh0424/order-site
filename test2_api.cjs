@@ -440,7 +440,7 @@ async function waitUp() {
 
     /* v1.9.0：月报 / 品项 30 天趋势 / 订单全文搜索 / 营业时间 */
     r = await req('GET', '/api/health');
-    ok(r.data.version === '1.9.0', 'health 1.9.0');
+    ok(r.data.version === '2.0.0', 'health 2.0.0');
     const sip = { 'X-Forwarded-For': '203.0.113.30' };
     r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 2 }], note: '全文搜尋甲' }, sip);
     ok(r.status === 200, '搜索测试单下单');
@@ -496,6 +496,152 @@ async function waitUp() {
     ok(r.status === 200 && r.data.openNow === true, '停用恢复全天');
     ok((await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] }, sip)).status === 200, '停用后可点');
     ok((await req('GET', '/api/admin/audit')).data.items.some(a => a.action === '營業時間'), '审计含營業時間');
+
+    /* v2.0.0：多语菜单 / 单品备注 / 取餐码 / 预约取餐 / 60 秒自取消 / 三态出餐 / 叫号 / 备料建议 / 店家资讯 */
+    r = await req('GET', '/api/menu');
+    ok(r.data.items.find(i => i.id === 'n02').en === 'Beef Noodles', 'menu 英文名');
+    ok(r.data.items.find(i => i.id === 'n10').ja === 'ワンタン麺', 'menu 日文名');
+    ok(r.data.items.length === 42 && r.data.items.every(i => i.en && i.ja), '42 项全带 en/ja');
+    ok(r.data.shopInfo && ['phone', 'address', 'mapUrl', 'notice'].every(k => typeof r.data.shopInfo[k] === 'string'), 'menu shopInfo 四字段');
+    const v2ip = { 'X-Forwarded-For': '203.0.113.40' };
+    r = await req('POST', '/api/order', { items: [{ id: 'n02', spec: 'large', qty: 1, note: '  不加蔥  ' }, { id: 'c03', qty: 1, note: 'x'.repeat(30) }] }, v2ip);
+    ok(r.status === 200, '带单品备注下单');
+    const noV = r.data.no, keyV = r.data.cancelKey, pickV = r.data.pick;
+    ok(r.data.lines[0].note === '不加蔥', '备注去头尾空白');
+    ok(r.data.lines[1].note.length === 20, '备注截断 20 字');
+    ok(/^\d{4}$/.test(pickV) && +pickV >= 1000, '4 位取餐码');
+    ok(typeof keyV === 'string' && keyV.length >= 8 && r.data.cancelSec === 60, '取消钥匙 + 60 秒');
+    ok(r.data.pickup === '', '未预约为空');
+    r = await req('GET', '/api/board');
+    const bV = r.data.orders.find(o => o.no === noV);
+    ok(bV && bV.pick === pickV && bV.preparing === false && bV.pickup === '', '看板取餐码/三态/预约字段');
+    ok(bV.items[0].note === '不加蔥', '看板单品备注');
+    ok(!JSON.stringify(r.data).includes(keyV) && !JSON.stringify(r.data).includes('cancel_key'), '看板不泄漏取消钥匙');
+    r = await req('GET', '/api/order-status?no=' + noV);
+    ok(r.data.pick === pickV && r.data.items[0].note === '不加蔥', '查单取餐码+备注');
+    ok(!JSON.stringify(r.data).includes(keyV), '查单不泄漏取消钥匙');
+    /* 预约校验（时刻按当前时间确定性构造，同 v1.9.0 正午窗口手法） */
+    ok((await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], pickup: '25:00' }, v2ip)).status === 400, '预约非法时刻 400');
+    ok((await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], pickup: '00:00' }, v2ip)).status === 400, '预约不晚于现在 400');
+    const dV = new Date();
+    const hmV = String(dV.getHours()).padStart(2, '0') + ':' + String(dV.getMinutes()).padStart(2, '0');
+    const canPick = hmV < '23:58';
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], pickup: '23:59' }, v2ip);
+    ok(r.status === (canPick ? 200 : 400), '预约 23:59 按当前时刻');
+    let noP1 = '';
+    if (canPick) {
+      const noP2 = r.data.no;
+      ok(r.data.pickup === '23:59', '预约回显');
+      r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], pickup: '23:58' }, v2ip);
+      noP1 = r.data.no;
+      r = await req('GET', '/api/board');
+      const pend = r.data.orders.filter(o => !o.served);
+      const iImm = pend.findIndex(o => o.no === noV), i1 = pend.findIndex(o => o.no === noP1), i2 = pend.findIndex(o => o.no === noP2);
+      ok(iImm >= 0 && iImm < i1 && i1 < i2, '即时单在前 + 预约按时段升序');
+      r = await req('GET', '/api/order-status?no=' + noP1);
+      ok(r.data.pickup === '23:58' && /^\d{4}$/.test(r.data.pick), '查单预约+取餐码');
+    }
+    if (hmV < '23:58') {
+      const winV = hmV < '12:00' ? ['00:00', '12:00', '13:00'] : ['12:00', '23:58', '23:59'];
+      await req('POST', '/api/admin/biz', { enabled: true, open: winV[0], close: winV[1] });
+      r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], pickup: winV[2] }, v2ip);
+      ok(r.status === 400 && /營業時段/.test(r.data.error || ''), '预约落在营业窗口外 400');
+      await req('POST', '/api/admin/biz', { enabled: false });
+    }
+    /* 60 秒自取消 */
+    const cip = { 'X-Forwarded-For': '203.0.113.41' };
+    ok((await req('POST', '/api/order-cancel', { no: 'bad', key: 'x' }, cip)).status === 400, '取消单号格式 400');
+    ok((await req('POST', '/api/order-cancel', { no: '20990101-001', key: 'x' }, cip)).status === 404, '取消未知单 404');
+    ok((await req('POST', '/api/order-cancel', { no: noV, key: 'wrong-key' }, cip)).status === 403, '取消错钥匙 403');
+    r = await req('POST', '/api/order-cancel', { no: noV, key: keyV }, cip);
+    ok(r.status === 200 && r.data.ok === true, '60 秒内自取消成功');
+    ok((await req('GET', '/api/order-status?no=' + noV)).status === 404, '已取消查单 404');
+    r = await req('GET', '/api/board');
+    ok(!r.data.orders.some(o => o.no === noV), '看板移除已取消单');
+    ok((await req('POST', '/api/order-cancel', { no: noV, key: keyV }, cip)).status === 404, '重复取消 404');
+    ok((await req('GET', '/api/admin/audit')).data.items.some(a => a.action === '顧客自取消'), '审计含顧客自取消');
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] }, v2ip);
+    const noC2 = r.data.no, keyC2 = r.data.cancelKey, pickC2 = r.data.pick;
+    ok((await req('POST', '/api/admin/prepare', { no: noC2, preparing: true })).status === 200, '开始制作');
+    r = await req('POST', '/api/order-cancel', { no: noC2, key: keyC2 }, cip);
+    ok(r.status === 400 && /开始制作/.test(r.data.error || ''), '制作中不可自取消');
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] }, v2ip);
+    const noC3 = r.data.no, keyC3 = r.data.cancelKey;
+    {
+      const dbx = new DatabaseSync(path.join(RT, 'order.db'));
+      dbx.prepare('UPDATE orders SET created_at=? WHERE no=?').run(new Date(Date.now() - 61000).toISOString(), noC3);
+      dbx.close();
+    }
+    r = await req('POST', '/api/order-cancel', { no: noC3, key: keyC3 }, cip);
+    ok(r.status === 400 && /60 秒/.test(r.data.error || ''), '超过 60 秒不可自取消');
+    ok((await req('POST', '/api/admin/serve', { no: noC2, served: true })).status === 200, '出餐 noC2');
+    ok((await req('POST', '/api/order-cancel', { no: noC2, key: keyC2 }, cip)).status === 400, '已出餐不可自取消');
+    /* 三态出餐 */
+    ok((await req('POST', '/api/admin/prepare', { no: 'bad' })).status === 400, '制作单号格式 400');
+    ok((await req('POST', '/api/admin/prepare', { no: '20990101-001' })).status === 404, '制作未知单 404');
+    ok((await req('POST', '/api/admin/prepare', { no: noC2, preparing: true })).status === 404, '已出餐不可标制作');
+    r = await req('GET', '/api/order-status?no=' + noC2);
+    ok(r.data.preparing === true && r.data.preparingAt !== '' && r.data.served === true, '出餐不清制作旗标');
+    ok((await req('POST', '/api/admin/prepare', { no: noC3, preparing: true })).status === 200, '开始制作 noC3');
+    r = await req('GET', '/api/board');
+    ok(r.data.orders.find(o => o.no === noC3).preparing === true, '看板制作中');
+    ok((await req('POST', '/api/admin/prepare', { no: noC3, preparing: false })).status === 200, '撤销制作');
+    r = await req('GET', '/api/order-status?no=' + noC3);
+    ok(r.data.preparing === false && r.data.preparingAt === '', '制作旗标清空');
+    r = await req('GET', '/api/admin/audit');
+    ok(r.data.items.some(a => a.action === '開始製作'), '审计含開始製作');
+    ok(r.data.items.some(a => a.action === '取消製作'), '审计含取消製作');
+    const savedV2Cookie = cookie; cookie = '';
+    ok((await req('POST', '/api/admin/prepare', { no: noC3 })).status === 401, '未登入制作 401');
+    ok((await req('GET', '/api/admin/prep-advice')).status === 401, '未登入备料 401');
+    ok((await req('POST', '/api/admin/shop', { phone: '1' })).status === 401, '未登入店家 401');
+    cookie = savedV2Cookie;
+    /* 备料建议：把一单回填到上周同星期几（4 碗牛肉麵 + 牛筋 2 两） */
+    r = await req('POST', '/api/order', { items: [{ id: 'n02', spec: 'large', qty: 4 }, { id: 'c01', qty: 1, weight: 2 }] }, v2ip);
+    const noPA = r.data.no;
+    const localDate = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    {
+      const ds = localDate(new Date(Date.now() - 7 * 86400e3));
+      const dbx = new DatabaseSync(path.join(RT, 'order.db'));
+      dbx.prepare('UPDATE orders SET date=? WHERE no=?').run(ds, noPA);
+      dbx.close();
+    }
+    r = await req('GET', '/api/admin/prep-advice');
+    ok(r.status === 200 && r.data.basedOn.length === 4 && r.data.samples >= 1, '备料近 4 周同星期几');
+    const pa = r.data.items.find(i => i.id === 'n02');
+    ok(pa && pa.avgUnits === 4 && pa.suggest === 5, '平均 4 碗 ×1.1 → 建议 5');
+    const paW = r.data.items.find(i => i.id === 'c01');
+    ok(paW && paW.avgLiang === 2 && paW.suggestLiang === 3, '过磅两数建议向上取整');
+    ok((await req('GET', '/api/admin/prep-advice?date=bad')).data.date === localDate(new Date()), '非法日期回退今日');
+    /* 店家资讯 */
+    ok((await req('POST', '/api/admin/shop', { mapUrl: 'javascript:alert(1)' })).status === 400, '地图 javascript: 400');
+    ok((await req('POST', '/api/admin/shop', { mapUrl: 'ftp://x' })).status === 400, '地图非 http(s) 400');
+    ok((await req('POST', '/api/admin/shop', { mapUrl: 'https://x/' + 'y'.repeat(200) })).status === 400, '地图超长 400');
+    r = await req('POST', '/api/admin/shop', { phone: '03-1234567', address: '某路1號', mapUrl: 'https://maps.example.com/x', notice: '今日公休' });
+    ok(r.status === 200 && r.data.phone === '03-1234567' && r.data.notice === '今日公休', '店家资讯保存回显');
+    r = await req('GET', '/api/menu');
+    ok(r.data.shopInfo.address === '某路1號' && r.data.shopInfo.mapUrl === 'https://maps.example.com/x', 'menu 反映店家资讯');
+    r = await req('POST', '/api/admin/shop', { phone: '1'.repeat(30), address: 'a'.repeat(100), mapUrl: '', notice: 'n'.repeat(250) });
+    ok(r.data.phone.length === 20 && r.data.address.length === 80 && r.data.notice.length === 200 && r.data.mapUrl === '', '超长截断 + 清空地图');
+    ok((await req('GET', '/api/admin/audit')).data.items.some(a => a.action === '店家資訊'), '审计含店家資訊');
+    /* 叫号语音：取餐码逐位朗读（独立 IP 避冷却） */
+    const cvip = { 'X-Forwarded-For': '203.0.113.42' };
+    let cvr = await fetch(BASE + '/api/order-voice?no=' + noC2 + '&call=1', { headers: cvip });
+    ok(cvr.status === 200 && (cvr.headers.get('content-type') || '').includes('audio/wav'), '叫号 200 wav');
+    const cvtxt = Buffer.from(await cvr.arrayBuffer()).toString('utf8');
+    ok(cvtxt.includes('取餐碼 ' + pickC2.split('').join(' ') + ' 號'), '叫号取餐码逐位朗读');
+    ok(cvtxt.includes('請至櫃檯取餐') && !cvtxt.includes('新訂單'), '叫号文案不读订单内容');
+    const hitsV = ttsHits;
+    cvr = await fetch(BASE + '/api/order-voice?no=' + noC2 + '&call=1', { headers: cvip });
+    ok(cvr.status === 200 && ttsHits === hitsV, '叫号缓存命中不触上游');
+    await cvr.arrayBuffer();
+    /* 订单 CSV 新列 + 状态 */
+    ok((await req('POST', '/api/admin/prepare', { no: noC3, preparing: true })).status === 200, '恢复制作中供 CSV');
+    r = await req('GET', '/api/admin/export-orders');
+    ok(r.data.includes('取餐码') && r.data.includes('预约取餐'), '订单 CSV 新列头');
+    ok(r.data.includes(pickV) && r.data.includes('〔不加蔥〕'), 'CSV 取餐码 + 单品备注');
+    ok(r.data.includes('已取消') && r.data.includes('制作中'), 'CSV 取消/制作中状态');
+    if (canPick) ok(r.data.includes('23:58'), 'CSV 预约取餐列');
 
     /* CSV 导出（text() 会剥 BOM，验字节） */
     r = await req('GET', '/api/admin/export');

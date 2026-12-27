@@ -1,5 +1,5 @@
 /* 老葉牛肉麵 点餐系统 — 零依赖 Node 服务器
- * 每请求直读 index.html（ORDER_SOURCE 可覆写指向任意开发原件），缺失/半截回退站内快照。
+ * 直读开发原件 HTML（ORDER_SOURCE 可覆写），原件缺失/半截回退站内 index.html 快照。
  * 环境变量：ORDER_PORT(8810) ORDER_PUBLIC_ORIGIN ORDER_SOURCE ORDER_RUNTIME
  */
 'use strict';
@@ -16,7 +16,7 @@ const PUBLIC_ORIGIN = process.env.ORDER_PUBLIC_ORIGIN || 'https://order.zzurvana
 const SOURCE = process.env.ORDER_SOURCE || path.join(__dirname, 'index.html');
 const RUNTIME = process.env.ORDER_RUNTIME || path.join(__dirname, 'runtime');
 const SNAPSHOT = path.join(__dirname, 'index.html');
-const VERSION = '1.9.0';
+const VERSION = '2.0.0';
 const VEG_ID = 'v01';
 const VEG_DEFAULT = ITEMS.find(i => i.id === VEG_ID).price;
 
@@ -156,7 +156,9 @@ function priceLines(rawItems, date, weekday, itemMap) {
       lineTotal = unitPrice * qty;
     }
     total += lineTotal;
-    lines.push({ itemId: it.id, name: it.name, spec, qty, weight, unitPrice, lineTotal });
+    /* v2.0.0 单品项备注（每碗独立，≤20 字） */
+    const lnote = String(r.note || '').trim().slice(0, 20);
+    lines.push({ itemId: it.id, name: it.name, spec, qty, weight, unitPrice, lineTotal, note: lnote });
   }
   return { lines, total };
 }
@@ -236,11 +238,17 @@ const TTS_CACHE_MAX = 60, TTS_CACHE_BYTES = 64 * 1024 * 1024;
 const ttsCooldown = new Map();
 const ttsCache = new Map(); /* sha1(text) -> wav Buffer，FIFO 60 条 / 64MiB */
 let ttsCacheBytes = 0, ttsBusy = false;
-function orderVoiceText(st) {
+function orderVoiceText(st, call = false) {
+  /* v2.0.0 叫号：取餐码逐位朗读；无取餐码（旧单）回退单号末三码 */
+  if (call) {
+    const who = st.pick ? '取餐碼 ' + st.pick.split('').join(' ') + ' 號' : st.no.slice(-3) + ' 號';
+    return who + '的顧客，您的餐點好了，請至櫃檯取餐。';
+  }
   const parts = st.items.map(i => i.name +
     (i.spec === 'large' ? '大碗' : i.spec === 'small' ? '小碗' : '') +
-    (i.spec === 'weight' ? i.weight + '兩' : '') + ' ' + i.qty + '份');
-  return '新訂單 ' + st.no.slice(-3) + ' 號' + (st.table ? '，桌號 ' + st.table : '') + '：' + parts.join('，') + '。';
+    (i.spec === 'weight' ? i.weight + '兩' : '') + ' ' + i.qty + '份' + (i.note ? '（' + i.note + '）' : ''));
+  return '新訂單 ' + st.no.slice(-3) + ' 號' + (st.table ? '，桌號 ' + st.table : '') +
+    (st.pickup ? '，預約 ' + st.pickup + ' 取餐' : '') + '：' + parts.join('，') + '。';
 }
 function ttsRequest(text) {
   return new Promise((resolve, reject) => {
@@ -299,6 +307,7 @@ const server = http.createServer(async (req, res) => {
         today: n.date, weekday: n.weekday, weekend: n.weekday === 0 || n.weekday === 6,
         vegPrice: dbm.priceFor(db, VEG_ID, n.date, VEG_DEFAULT),
         biz: { ...biz, openNow: dbm.bizOpenNow(biz) },
+        shopInfo: dbm.shopInfo(db),
       });
       return;
     }
@@ -336,7 +345,7 @@ const server = http.createServer(async (req, res) => {
       if (!/^\d{8}-\d{3}$/.test(no)) { json(res, 400, { error: '单号格式错误' }); return; }
       const st = dbm.orderStatus(db, no);
       if (!st) { json(res, 404, { error: '查无此单（或已作废）' }); return; }
-      const text = orderVoiceText(st).slice(0, VOICE_MAX_CHARS);
+      const text = orderVoiceText(st, u.searchParams.get('call') === '1').slice(0, VOICE_MAX_CHARS);
       const key = crypto.createHash('sha1').update(text).digest('hex');
       const hit = ttsCache.get(key);
       if (hit) { send(res, 200, hit, { 'Content-Type': 'audio/wav' }); return; }
@@ -369,11 +378,35 @@ const server = http.createServer(async (req, res) => {
       const note = String(body.note || '').slice(0, 200);
       /* v1.8.0 内用桌号（选填，≤8 字） */
       const table = String(body.table || '').trim().slice(0, 8);
-      const { id, no } = dbm.createOrder(db, { date: n.date, nowIso: n.iso, lines: priced.lines, total: priced.total, note, ip, tableNo: table });
+      /* v2.0.0 预约取餐：今日 HH:MM 须晚于现在；营业时间启用时须落在窗口内 */
+      const pickup = String(body.pickup || '').trim();
+      if (pickup) {
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(pickup)) { json(res, 400, { error: '预约取餐时间须为 HH:MM' }); return; }
+        const d = new Date();
+        const hmNow = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        if (pickup <= hmNow) { json(res, 400, { error: '预约取餐时间须晚于现在' }); return; }
+        if (biz.enabled && (pickup < biz.open || pickup >= biz.close)) {
+          json(res, 400, { error: `預約取餐須落在營業時段 ${biz.open}–${biz.close}` }); return;
+        }
+      }
+      /* v2.0.0 取餐验证码（4 位）+ 60 秒自取消钥匙（仅下单响应返回，绝不进公开 API） */
+      const pickCode = String(crypto.randomInt(1000, 10000));
+      const cancelKey = crypto.randomBytes(8).toString('base64url');
+      const { id, no } = dbm.createOrder(db, { date: n.date, nowIso: n.iso, lines: priced.lines, total: priced.total, note, ip, tableNo: table, pickCode, pickupAt: pickup, cancelKey });
       broadcastBoard();
       const st = dbm.orderStatus(db, no);
-      json(res, 200, { ok: true, id, no, total: priced.total, lines: priced.lines, date: n.date, table, ahead: st ? st.ahead : 0, etaMin: st ? st.etaMin : null });
+      json(res, 200, { ok: true, id, no, total: priced.total, lines: priced.lines, date: n.date, table, ahead: st ? st.ahead : 0, etaMin: st ? st.etaMin : null, pick: pickCode, pickup, cancelKey, cancelSec: 60 });
       return;
+    }
+    /* v2.0.0 顾客 60 秒犹豫期自取消（钥匙验证；厨房开始制作后不可取消） */
+    if (p === '/api/order-cancel' && req.method === 'POST') {
+      if (rateLimited(ip)) { json(res, 429, { error: '请求过于频繁，请稍候' }); return; }
+      const body = await readBody(req);
+      const no = String(body.no || '');
+      if (!/^\d{8}-\d{3}$/.test(no)) { json(res, 400, { error: '单号格式错误' }); return; }
+      const r = dbm.cancelOrder(db, no, String(body.key || ''));
+      if (r.ok) { audit('顧客自取消', no, ip); broadcastBoard(); json(res, 200, { ok: true, no }); return; }
+      json(res, r.code, { error: r.error }); return;
     }
 
     /* ── 管理员 ── */
@@ -527,13 +560,40 @@ const server = http.createServer(async (req, res) => {
         audit('營業時間', enabled ? `啟用 ${cfg.open}–${cfg.close}` : '停用（全天可點）', ip);
         json(res, 200, { ok: true, ...cfg, openNow: dbm.bizOpenNow(cfg) }); return;
       }
+      /* ── v2.0.0 制作中 / 备料建议 / 店家资讯 ── */
+      if (p === '/api/admin/prepare' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!/^\d{8}-\d{3}$/.test(String(body.no || ''))) { json(res, 400, { error: '单号格式错误' }); return; }
+        const on = body.preparing !== false;
+        const ok = dbm.prepareOrder(db, body.no, on, n.iso);
+        if (ok) { audit(on ? '開始製作' : '取消製作', body.no, ip); broadcastBoard(); }
+        json(res, ok ? 200 : 404, ok ? { ok: true } : { error: '订单不存在、已出餐或已作废' }); return;
+      }
+      if (p === '/api/admin/prep-advice' && req.method === 'GET') {
+        json(res, 200, dbm.prepAdvice(db, date)); return;
+      }
+      if (p === '/api/admin/shop' && req.method === 'POST') {
+        const body = await readBody(req);
+        const phone = String(body.phone || '').trim().slice(0, 20);
+        const address = String(body.address || '').trim().slice(0, 80);
+        const mapUrl = String(body.mapUrl || '').trim();
+        const notice = String(body.notice || '').trim().slice(0, 200);
+        if (mapUrl.length > 200) { json(res, 400, { error: '地图链接过长（≤200 字）' }); return; }
+        if (mapUrl && !/^https?:\/\//.test(mapUrl)) { json(res, 400, { error: '地图链接须为 http(s) 网址' }); return; }
+        dbm.setSetting(db, 'shop_phone', phone);
+        dbm.setSetting(db, 'shop_addr', address);
+        dbm.setSetting(db, 'shop_map', mapUrl);
+        dbm.setSetting(db, 'shop_notice', notice);
+        audit('店家資訊', '更新', ip);
+        json(res, 200, { ok: true, ...dbm.shopInfo(db) }); return;
+      }
       if (p === '/api/admin/export-orders' && req.method === 'GET') {
         const orders = dbm.ordersOn(db, date);
-        const rows = [['单号', '建立时间', '品项明细', '桌号', '备注', '金额', '状态', '出餐时间'],
+        const rows = [['单号', '建立时间', '品项明细', '桌号', '取餐码', '预约取餐', '备注', '金额', '状态', '出餐时间'],
           ...orders.map(o => [o.no, o.created_at,
-            o.items.map(i => i.name + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + '×' + i.qty).join('、'),
-            o.table_no || '', o.note || '', o.total,
-            o.status === 'void' ? '已作废' : o.served_at ? '已出餐' : '待处理',
+            o.items.map(i => i.name + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + '×' + i.qty + (i.note ? '〔' + i.note + '〕' : '')).join('、'),
+            o.table_no || '', o.pick_code || '', o.pickup_at || '', o.note || '', o.total,
+            o.status === 'void' ? '已作废' : o.status === 'cancelled' ? '已取消' : o.served_at ? '已出餐' : o.preparing_at ? '制作中' : '待处理',
             o.served_at || ''])];
         const csv = '﻿' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
         send(res, 200, csv, {

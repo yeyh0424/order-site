@@ -1,6 +1,6 @@
 /* 第1部分验证：菜单资料建档 */
 'use strict';
-const { SHOP, CATEGORIES, ITEMS, ALIASES, menuForDay, lineTotal } = require('./menu-data.cjs');
+const { SHOP, CATEGORIES, ITEMS, ALIASES, menuForDay, lineTotal, T2S, toSimp, CAT_I18N, UNIT_I18N } = require('./menu-data.cjs');
 
 let pass = 0, fail = 0;
 function ok(cond, msg) {
@@ -83,6 +83,24 @@ ok(ALIASES['卤蛋'] === 'c09', '简体别名 卤蛋');
 ok(ALIASES['牛'] === 'n02' && ALIASES['雜'] === 'n03', '单字兜底简称');
 ok(ALIASES['筋'] === 'c01' && ALIASES['肚'] === 'c02' && ALIASES['花乾'] === 'c03', '过磅/花乾简称');
 ok(ALIASES['牛綜'] === 'n01' && ALIASES['湯餃'] === 'd04' && ALIASES['丸湯餃'] === 'd06' && ALIASES['清燉丸'] === 'w02', '短语简称');
+
+/* v2.0.0 多语菜单资料 */
+ok(ITEMS.every(i => typeof i.en === 'string' && i.en.trim().length > 0), '42 品项均有英文名');
+ok(ITEMS.every(i => typeof i.ja === 'string' && i.ja.trim().length > 0), '42 品项均有日文名');
+ok(get('n02').en === 'Beef Noodles' && get('n02').ja === '牛肉麺', '牛肉麵 en/ja');
+ok(get('n10').en === 'Wonton Noodles' && get('n10').ja === 'ワンタン麺', '餛飩麵 en/ja');
+ok(get('c01').en && get('c01').ja && get('w01').en && get('w01').ja, '过磅/限定项也有 en/ja');
+ok(typeof toSimp === 'function' && toSimp('牛肉麵') === '牛肉面', 'toSimp 牛肉麵→牛肉面');
+ok(toSimp('燙青菜') === '烫青菜' && toSimp('牛雜湯') === '牛杂汤', 'toSimp 青菜/牛雜湯');
+ok(toSimp('餛飩湯餃') === '馄饨汤饺' && toSimp('滷蛋') === '卤蛋', 'toSimp 餛飩/滷蛋');
+ok(toSimp('ABC123') === 'ABC123', 'toSimp 非中文原样');
+ok(Object.keys(T2S).length === 27, 'T2S 27 字映射');
+ok(Object.values(T2S).every(v => typeof v === 'string' && v.length === 1), 'T2S 值均单字');
+ok(CATEGORIES.every(c => CAT_I18N[c.id] && CAT_I18N[c.id].en && CAT_I18N[c.id].ja), '7 分类均有 en/ja');
+ok(CAT_I18N.weekend.en === 'Weekend Specials' && CAT_I18N.side.ja === '小皿料理', '分类多语抽查');
+const usedUnits = new Set(ITEMS.map(i => i.unit).filter(Boolean));
+ok([...usedUnits].every(u => UNIT_I18N[u] && UNIT_I18N[u].en && UNIT_I18N[u].ja), '所有使用中的单位均有 en/ja');
+ok(UNIT_I18N['兩'].en === 'liang' && UNIT_I18N['半份'].ja === '半人前', '单位多语抽查');
 
 console.log(`\n${SHOP} 菜单建档验证：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

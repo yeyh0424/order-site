@@ -9,6 +9,11 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/icon-192.png">
 <meta name="theme-color" content="#b3402a">
+<meta property="og:title" content="老葉牛肉麵 · 点餐系统">
+<meta property="og:description" content="老葉牛肉麵线上点餐：自动计数计价、语音点餐、取餐验证码、预约取餐、四语介面（繁中/简中/English/日本語）">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://order.zzurvanaes.info/">
+<meta property="og:site_name" content="老葉牛肉麵">
 <style>
 :root{
   --bg:#faf6ef; --card:#fffdf8; --ink:#3d2f23; --sub:#8a7a68;
@@ -187,10 +192,36 @@ button{font-family:inherit;cursor:pointer;border:none;border-radius:10px;font-si
 .modal.btv .bcard .bi{font-size:26px}
 .modal.btv .bcard .bnote,.modal.btv .bcard .btime{font-size:20px}
 .modal.btv .bstatus{font-size:20px}
+/* v2.0.0 多语/字号/搜索收藏/单品备注/取餐码/预约/三态/小票/键盘 */
+.langsel{background:var(--card);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:5px 6px;font-size:13px;font-family:inherit}
+.fontctl{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--sub)}
+.fontctl input[type=range]{width:90px;accent-color:var(--brand)}
+.searchbar{margin:10px 0 2px}
+.searchbar input{width:100%;border:1.5px solid var(--line);border-radius:999px;padding:9px 16px;font-size:15px;font-family:inherit;background:var(--card);color:var(--ink)}
+.cline .lnote{width:100%;border:1px dashed var(--line);border-radius:6px;padding:4px 6px;font-size:12px;margin-top:3px;font-family:inherit;background:var(--bg);color:var(--ink)}
+.pickcode{text-align:center;margin:8px 0;padding:8px;border:2px dashed var(--brand);border-radius:12px}
+.pickcode .pc{font-size:34px;font-weight:800;letter-spacing:10px;color:var(--brand)}
+.pickcode .pl{font-size:12px;color:var(--sub)}
+.cancelbar{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:13px;color:var(--sub)}
+.pickbadge{font-size:12px;background:#eef3fb;border:1px solid var(--c-soup);color:var(--c-soup);border-radius:999px;padding:2px 10px;font-weight:700}
+:root[data-theme=dark] .pickbadge{background:#1c2a38}
+.bstatus.m{background:#e8f0fb;color:#2b5fa8;border:1px solid #9db8dd}
+:root[data-theme=dark] .bstatus.m{background:#1e2a3d;color:#7fa8dd}
+.bcard.making{border-color:var(--c-soup)}
+.bcard .bpick{font-size:15px;font-weight:800;color:var(--brand);letter-spacing:2px}
+.bcard.bkeys{outline:3px solid var(--c-soup);outline-offset:2px}
+.bcard .bops{display:flex;gap:4px;flex-wrap:wrap}
+.bcard .bops .btn{flex:1;min-width:70px}
+.shopfoot{margin-top:18px;padding:12px 4px;border-top:1px solid var(--line);font-size:13px;color:var(--sub);display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.shopfoot a{color:var(--brand)}
+.noticebar{background:#eef3fb;border:1px solid var(--c-soup);color:#2b5fa8;border-radius:10px;padding:8px 14px;font-size:13px;margin:8px 0}
+:root[data-theme=dark] .noticebar{background:#1e2a3d;color:#9cc3ee}
+#ticket-print{display:none}
 @media print{
   body *{visibility:hidden}
-  #receipt-print,#receipt-print *{visibility:visible}
+  #receipt-print,#receipt-print *,#ticket-print,#ticket-print *{visibility:visible}
   #receipt-print{position:absolute;left:0;top:0;width:80mm}
+  #ticket-print{display:block;position:absolute;left:0;top:0;width:80mm;font-family:"Courier New",monospace;font-size:12px;color:#000}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   @page{margin:6mm}
 }
@@ -211,50 +242,224 @@ const MENU_DATA = {
     { id: 'side', name: '小菜區', note: '請自行切小菜，端麵時一起結帳' },
   ],
   items: [
-    { id: 'n01', cat: 'noodle', name: '牛綜合麵', mode: 'size', large: 170, small: 150 },
-    { id: 'n02', cat: 'noodle', name: '牛肉麵', mode: 'size', large: 150, small: 130 },
-    { id: 'n03', cat: 'noodle', name: '牛雜麵', mode: 'size', large: 150, small: 130 },
-    { id: 'n04', cat: 'noodle', name: '牛丸湯麵', mode: 'size', large: 130, small: 110 },
-    { id: 'n05', cat: 'noodle', name: '牛肉丸麵', mode: 'size', large: 170, small: 150 },
-    { id: 'n06', cat: 'noodle', name: '牛雜丸麵', mode: 'size', large: 160, small: 140 },
-    { id: 'n07', cat: 'noodle', name: '牛湯餛飩麵', mode: 'size', large: 140, small: 110 },
-    { id: 'n08', cat: 'noodle', name: '麻醬麵', mode: 'size', large: 90, small: 80 },
-    { id: 'n09', cat: 'noodle', name: '榨菜肉絲麵', mode: 'size', large: 90, small: 80 },
-    { id: 'n10', cat: 'noodle', name: '餛飩麵', mode: 'size', large: 90, small: 80 },
-    { id: 'n11', cat: 'noodle', name: '肉燥麵', mode: 'size', large: 90, small: 80 },
-    { id: 'n12', cat: 'noodle', name: '陽春麵', mode: 'size', large: 55, small: 45 },
-    { id: 'r01', cat: 'rice', name: '牛肉米粉', mode: 'size', large: 150, small: 130 },
-    { id: 'r02', cat: 'rice', name: '牛肉湯米粉', mode: 'size', large: 90, small: 70 },
-    { id: 'r03', cat: 'rice', name: '辣牛肉細河粉', mode: 'size', large: 150, small: 130 },
-    { id: 'r04', cat: 'rice', name: '辣牛雜細河粉', mode: 'size', large: 140, small: 120 },
-    { id: 'r05', cat: 'rice', name: '辣牛湯細河粉', mode: 'size', large: 100, small: 80 },
-    { id: 's01', cat: 'soup', name: '牛肉湯', mode: 'size', large: 300, small: 150 },
-    { id: 's02', cat: 'soup', name: '牛雜湯', mode: 'size', large: 300, small: 150 },
-    { id: 's03', cat: 'soup', name: '牛丸湯', mode: 'each', price: 120, unit: '碗' },
-    { id: 's04', cat: 'soup', name: '餛飩湯', mode: 'size', large: 160, small: 80 },
-    { id: 'd01', cat: 'dumpling', name: '牛綜合湯餃', mode: 'each', price: 240, unit: '碗' },
-    { id: 'd02', cat: 'dumpling', name: '牛肉丸湯餃', mode: 'each', price: 230, unit: '碗' },
-    { id: 'd03', cat: 'dumpling', name: '牛雜丸湯餃', mode: 'each', price: 230, unit: '碗' },
-    { id: 'd04', cat: 'dumpling', name: '牛肉湯餃', mode: 'each', price: 190, unit: '碗' },
-    { id: 'd05', cat: 'dumpling', name: '牛肉清湯餃', mode: 'each', price: 140, unit: '碗' },
-    { id: 'd06', cat: 'dumpling', name: '牛丸湯餃', mode: 'each', price: 170, unit: '碗' },
-    { id: 'd07', cat: 'dumpling', name: '榨菜肉絲湯餃', mode: 'each', price: 140, unit: '碗' },
-    { id: 'v01', cat: 'veg', name: '燙青菜', mode: 'each', price: 60, unit: '份', daily: true },
-    { id: 'w01', cat: 'weekend', name: '清燉牛肉麵', mode: 'size', large: 230, small: 200, weekend: true },
-    { id: 'w02', cat: 'weekend', name: '清燉牛肉丸麵', mode: 'size', large: 200, small: 170, weekend: true },
-    { id: 'c01', cat: 'side', name: '牛筋', mode: 'weight', price: 50, unit: '兩' },
-    { id: 'c02', cat: 'side', name: '牛肚', mode: 'weight', price: 50, unit: '兩' },
-    { id: 'c03', cat: 'side', name: '花干', mode: 'each', price: 15, unit: '個' },
-    { id: 'c04', cat: 'side', name: '豆皮', mode: 'each', price: 20, unit: '片' },
-    { id: 'c05', cat: 'side', name: '百頁', mode: 'each', price: 10, unit: '半份' },
-    { id: 'c06', cat: 'side', name: '黑輪', mode: 'each', price: 15, unit: '條' },
-    { id: 'c07', cat: 'side', name: '甜不辣', mode: 'each', price: 15, unit: '兩片' },
-    { id: 'c08', cat: 'side', name: '海帶', mode: 'each', price: 15, unit: '條' },
-    { id: 'c09', cat: 'side', name: '滷蛋', mode: 'each', price: 15, unit: '個' },
-    { id: 'c10', cat: 'side', name: '豆干', mode: 'each', price: 15, unit: '個' },
-    { id: 'c11', cat: 'side', name: '小豆乾', mode: 'each', price: 15, unit: '三個' },
+    { id: 'n01', cat: 'noodle', name: '牛綜合麵', en: 'Beef Combo Noodles', ja: '牛ミックス麺', mode: 'size', large: 170, small: 150 },
+    { id: 'n02', cat: 'noodle', name: '牛肉麵', en: 'Beef Noodles', ja: '牛肉麺', mode: 'size', large: 150, small: 130 },
+    { id: 'n03', cat: 'noodle', name: '牛雜麵', en: 'Beef Offal Noodles', ja: '牛モツ麺', mode: 'size', large: 150, small: 130 },
+    { id: 'n04', cat: 'noodle', name: '牛丸湯麵', en: 'Beef Ball Noodle Soup', ja: '牛つみれ汁麺', mode: 'size', large: 130, small: 110 },
+    { id: 'n05', cat: 'noodle', name: '牛肉丸麵', en: 'Beef & Meatball Noodles', ja: '牛肉・つみれ麺', mode: 'size', large: 170, small: 150 },
+    { id: 'n06', cat: 'noodle', name: '牛雜丸麵', en: 'Offal & Meatball Noodles', ja: 'モツ・つみれ麺', mode: 'size', large: 160, small: 140 },
+    { id: 'n07', cat: 'noodle', name: '牛湯餛飩麵', en: 'Beef Broth Wonton Noodles', ja: '牛スープワンタン麺', mode: 'size', large: 140, small: 110 },
+    { id: 'n08', cat: 'noodle', name: '麻醬麵', en: 'Sesame Paste Noodles', ja: 'ごまだれ麺', mode: 'size', large: 90, small: 80 },
+    { id: 'n09', cat: 'noodle', name: '榨菜肉絲麵', en: 'Pickled Mustard & Pork Noodles', ja: 'ザーサイ肉絲麺', mode: 'size', large: 90, small: 80 },
+    { id: 'n10', cat: 'noodle', name: '餛飩麵', en: 'Wonton Noodles', ja: 'ワンタン麺', mode: 'size', large: 90, small: 80 },
+    { id: 'n11', cat: 'noodle', name: '肉燥麵', en: 'Minced Pork Noodles', ja: '肉そぼろ麺', mode: 'size', large: 90, small: 80 },
+    { id: 'n12', cat: 'noodle', name: '陽春麵', en: 'Plain Noodles', ja: '陽春麺', mode: 'size', large: 55, small: 45 },
+    { id: 'r01', cat: 'rice', name: '牛肉米粉', en: 'Beef Rice Vermicelli', ja: '牛肉ビーフン', mode: 'size', large: 150, small: 130 },
+    { id: 'r02', cat: 'rice', name: '牛肉湯米粉', en: 'Beef Broth Rice Vermicelli', ja: '牛肉スープビーフン', mode: 'size', large: 90, small: 70 },
+    { id: 'r03', cat: 'rice', name: '辣牛肉細河粉', en: 'Spicy Beef Thin Ho Fun', ja: '辛口牛肉細河粉', mode: 'size', large: 150, small: 130 },
+    { id: 'r04', cat: 'rice', name: '辣牛雜細河粉', en: 'Spicy Offal Thin Ho Fun', ja: '辛口モツ細河粉', mode: 'size', large: 140, small: 120 },
+    { id: 'r05', cat: 'rice', name: '辣牛湯細河粉', en: 'Spicy Beef Broth Ho Fun', ja: '辛口牛スープ河粉', mode: 'size', large: 100, small: 80 },
+    { id: 's01', cat: 'soup', name: '牛肉湯', en: 'Beef Soup', ja: '牛肉スープ', mode: 'size', large: 300, small: 150 },
+    { id: 's02', cat: 'soup', name: '牛雜湯', en: 'Beef Offal Soup', ja: 'モツスープ', mode: 'size', large: 300, small: 150 },
+    { id: 's03', cat: 'soup', name: '牛丸湯', en: 'Beef Ball Soup', ja: '牛つみれスープ', mode: 'each', price: 120, unit: '碗' },
+    { id: 's04', cat: 'soup', name: '餛飩湯', en: 'Wonton Soup', ja: 'ワンタンスープ', mode: 'size', large: 160, small: 80 },
+    { id: 'd01', cat: 'dumpling', name: '牛綜合湯餃', en: 'Beef Combo Dumpling Soup', ja: '牛ミックス水餃子スープ', mode: 'each', price: 240, unit: '碗' },
+    { id: 'd02', cat: 'dumpling', name: '牛肉丸湯餃', en: 'Beef & Meatball Dumpling Soup', ja: '牛肉つみれ水餃子スープ', mode: 'each', price: 230, unit: '碗' },
+    { id: 'd03', cat: 'dumpling', name: '牛雜丸湯餃', en: 'Offal & Meatball Dumpling Soup', ja: 'モツつみれ水餃子スープ', mode: 'each', price: 230, unit: '碗' },
+    { id: 'd04', cat: 'dumpling', name: '牛肉湯餃', en: 'Beef Dumpling Soup', ja: '牛肉水餃子スープ', mode: 'each', price: 190, unit: '碗' },
+    { id: 'd05', cat: 'dumpling', name: '牛肉清湯餃', en: 'Beef Clear Dumpling Soup', ja: '牛肉あっさり水餃子スープ', mode: 'each', price: 140, unit: '碗' },
+    { id: 'd06', cat: 'dumpling', name: '牛丸湯餃', en: 'Beef Ball Dumpling Soup', ja: '牛つみれ水餃子スープ', mode: 'each', price: 170, unit: '碗' },
+    { id: 'd07', cat: 'dumpling', name: '榨菜肉絲湯餃', en: 'Pickled Mustard Pork Dumpling Soup', ja: 'ザーサイ肉絲水餃子スープ', mode: 'each', price: 140, unit: '碗' },
+    { id: 'v01', cat: 'veg', name: '燙青菜', en: 'Blanched Greens', ja: '茹で青菜', mode: 'each', price: 60, unit: '份', daily: true },
+    { id: 'w01', cat: 'weekend', name: '清燉牛肉麵', en: 'Clear-Stewed Beef Noodles', ja: '清炖牛肉麺', mode: 'size', large: 230, small: 200, weekend: true },
+    { id: 'w02', cat: 'weekend', name: '清燉牛肉丸麵', en: 'Clear-Stewed Beef & Ball Noodles', ja: '清炖牛肉つみれ麺', mode: 'size', large: 200, small: 170, weekend: true },
+    { id: 'c01', cat: 'side', name: '牛筋', en: 'Beef Tendon', ja: '牛すじ', mode: 'weight', price: 50, unit: '兩' },
+    { id: 'c02', cat: 'side', name: '牛肚', en: 'Beef Tripe', ja: '牛ミノ', mode: 'weight', price: 50, unit: '兩' },
+    { id: 'c03', cat: 'side', name: '花干', en: 'Braised Flower Tofu', ja: '花干（揚げ豆腐）', mode: 'each', price: 15, unit: '個' },
+    { id: 'c04', cat: 'side', name: '豆皮', en: 'Tofu Skin', ja: '湯葉', mode: 'each', price: 20, unit: '片' },
+    { id: 'c05', cat: 'side', name: '百頁', en: 'Layered Tofu', ja: '百頁豆腐', mode: 'each', price: 10, unit: '半份' },
+    { id: 'c06', cat: 'side', name: '黑輪', en: 'Oden Fish Cake', ja: 'おでん', mode: 'each', price: 15, unit: '條' },
+    { id: 'c07', cat: 'side', name: '甜不辣', en: 'Tempura Fish Cake', ja: '甜不辣（魚揚げ）', mode: 'each', price: 15, unit: '兩片' },
+    { id: 'c08', cat: 'side', name: '海帶', en: 'Kelp', ja: '昆布', mode: 'each', price: 15, unit: '條' },
+    { id: 'c09', cat: 'side', name: '滷蛋', en: 'Braised Egg', ja: '煮卵', mode: 'each', price: 15, unit: '個' },
+    { id: 'c10', cat: 'side', name: '豆干', en: 'Dried Tofu', ja: '豆干（乾燥豆腐）', mode: 'each', price: 15, unit: '個' },
+    { id: 'c11', cat: 'side', name: '小豆乾', en: 'Mini Dried Tofu', ja: '小豆干', mode: 'each', price: 15, unit: '三個' },
   ],
 };
+
+/* ══ v2.0.0 多语介面（繁中/简中/English/日本語；语音点餐仍走中文）══
+ * T2S/toSimp/CAT_I18N/UNIT_I18N 与 menu-data.cjs 同步（test1 有一致性校验） */
+const T2S = {
+  '綜': '综', '麵': '面', '雜': '杂', '湯': '汤', '餛': '馄', '飩': '饨', '醬': '酱', '絲': '丝',
+  '陽': '阳', '細': '细', '餃': '饺', '燙': '烫', '燉': '炖', '頁': '页', '輪': '轮', '帶': '带',
+  '滷': '卤', '乾': '干', '兩': '两', '個': '个', '條': '条', '區': '区', '請': '请', '結': '结',
+  '帳': '帐', '時': '时', '類': '类',
+};
+function toSimp(s) { return String(s).replace(/[綜麵雜湯餛飩醬絲陽細餃燙燉頁輪帶滷乾兩個條區請結時類]/g, c => T2S[c] || c); }
+const CAT_I18N = {
+  noodle:   { en: 'Noodles',          ja: '麺類' },
+  rice:     { en: 'Rice Noodles',     ja: 'ビーフン・河粉' },
+  soup:     { en: 'Soups',            ja: 'スープ' },
+  dumpling: { en: 'Dumpling Soups',   ja: '水餃子スープ' },
+  veg:      { en: 'Greens',           ja: '青菜' },
+  weekend:  { en: 'Weekend Specials', ja: '土日限定' },
+  side:     { en: 'Side Dishes',      ja: '小皿料理' },
+};
+const UNIT_I18N = {
+  '碗':   { en: 'bowl',     ja: '杯' },
+  '份':   { en: 'serving',  ja: '人前' },
+  '兩':   { en: 'liang',    ja: '両' },
+  '個':   { en: 'pc',       ja: '個' },
+  '片':   { en: 'slice',    ja: '枚' },
+  '半份': { en: 'half',     ja: '半人前' },
+  '條':   { en: 'stick',    ja: '本' },
+  '兩片': { en: '2 slices', ja: '2枚' },
+  '三個': { en: '3 pcs',    ja: '3個' },
+};
+const LANGS = ['tw', 'cn', 'en', 'ja'];
+const LANG_IDX = { tw: 0, cn: 1, en: 2, ja: 3 };
+const SHOP_I18N = ['老葉牛肉麵', '老叶牛肉面', 'Lao Ye Beef Noodles', '老葉牛肉麺'];
+/* UI 字典 [tw, cn, en, ja]；顾客介面全四语，管理台细项文案维持中文（店长专用） */
+const I18N = {
+  reorder: ['🧾 再来一单', '🧾 再来一单', '🧾 Reorder', '🧾 再注文'],
+  lookup: ['🔎 查单', '🔎 查单', '🔎 Track', '🔎 注文照会'],
+  board: ['📋 订单看板', '📋 订单看板', '📋 Board', '📋 注文ボード'],
+  admin: ['🔒 管理', '🔒 管理', '🔒 Admin', '🔒 管理'],
+  adminOpen: ['🔓 管理台', '🔓 管理台', '🔓 Admin', '🔓 管理画面'],
+  weekendOn: ['六日限定供应中', '六日限定供应中', 'Weekend specials on', '土日限定 販売中'],
+  vegToday: ['燙青菜 今日', '烫青菜 今日', 'Greens today', '茹で青菜 本日'],
+  cart: ['🛒 购物车', '🛒 购物车', '🛒 Cart', '🛒 カート'],
+  items: ['件', '件', 'items', '点'],
+  emptyCart: ['尚未点餐。点击品项加入，或按下方 🎤 语音点餐。', '尚未点餐。点击品项加入，或按下方 🎤 语音点餐。', 'Cart is empty. Tap an item, or use 🎤 voice ordering below.', 'まだ注文がありません。品目をタップするか、下の 🎤 音声注文をご利用ください。'],
+  total: ['总计', '总计', 'Total', '合計'],
+  tablePh: ['🪑 內用桌号（选填）', '🪑 内用桌号（选填）', '🪑 Table no. (optional)', '🪑 テーブル番号（任意）'],
+  notePh: ['备注（选填）', '备注（选填）', 'Order note (optional)', '注文メモ（任意）'],
+  clear: ['清空', '清空', 'Clear', 'クリア'],
+  checkout: ['结帐', '结账', 'Checkout', '会計'],
+  checking: ['结帐中…', '结账中…', 'Checking out…', '会計中…'],
+  rest: ['🕒 休息中', '🕒 休息中', '🕒 Closed', '🕒 休憩中'],
+  voicePh: ['语音点餐：说「牛大兩碗、牛筋三兩、青菜一份」等简称，或输入文字', '语音点餐：说「牛大两碗、牛筋三两、青菜一份」等简称，或输入文字', 'Voice order (Chinese): say e.g. 「牛大兩碗」, or type here', '音声注文（中国語）：「牛大兩碗」など、またはテキスト入力'],
+  send: ['送出', '送出', 'Send', '送信'],
+  shorts: ['简称', '简称', 'Aliases', '略称'],
+  rbOn: ['🔊 回读开', '🔊 回读开', '🔊 Readback on', '🔊 読み上げON'],
+  rbOff: ['🔇 回读关', '🔇 回读关', '🔇 Readback off', '🔇 読み上げOFF'],
+  micContOn: ['🎙 连续聆听', '🎙 连续聆听', '🎙 Continuous', '🎙 連続認識'],
+  micSingle: ['🎤 单句模式', '🎤 单句模式', '🎤 Single', '🎤 単文モード'],
+  searchPh: ['🔎 搜索菜单（中文／English／日本語）…', '🔎 搜索菜单（中文／English／日本語）…', '🔎 Search menu (中文／English／日本語)…', '🔎 メニュー検索（中国語／English／日本語）…'],
+  fav: ['⭐ 常点', '⭐ 常点', '⭐ Favorites', '⭐ よく注文'],
+  favEmpty: ['尚无「常点」纪录。结帐后会自动统计本地历史，常点品项一键入车。', '尚无「常点」纪录。结账后会自动统计本地历史，常点品项一键入车。', 'No favorites yet. Your local order history builds this list automatically.', 'まだ「よく注文」がありません。注文履歴から自動的に集計されます。'],
+  searchNone: ['未找到匹配品项', '未找到匹配品项', 'No matching items', '該当する品目がありません'],
+  big: ['大', '大', 'L', '大'],
+  small: ['小', '小', 'S', '小'],
+  sizeHint: ['大 / 小', '大 / 小', 'Large / Small', '大 / 小'],
+  perLiang: ['每兩', '每两', 'per liang', '1両'],
+  weigh: ['过磅', '过磅', 'by weight', '量り売り'],
+  weighBtn: ['⚖️ 输入重量', '⚖️ 输入重量', '⚖️ Enter weight', '⚖️ 重さを入力'],
+  join: ['＋ 加入', '＋ 加入', '＋ Add', '＋ 追加'],
+  daily: ['每日调价', '每日调价', 'daily price', '日替わり価格'],
+  soldTag: ['今日售完', '今日售完', 'Sold out', '本日完売'],
+  newTag: ['新', '新', 'NEW', '新'],
+  lineNotePh: ['📝 单品备注≤20字（选填）', '📝 单品备注≤20字（选填）', '📝 Item note ≤20 chars (optional)', '📝 品目メモ≤20字（任意）'],
+  pickupPh: ['📅 预约取餐时间（选填，须晚于现在）', '📅 预约取餐时间（选填，须晚于现在）', '📅 Scheduled pickup (optional, later than now)', '📅 受取予約（任意・現在より後の時刻）'],
+  pickLabel: ['🎫 取餐验证码', '🎫 取餐验证码', '🎫 Pickup code', '🎫 受取コード'],
+  pickupAt: ['📅 预约取餐', '📅 预约取餐', '📅 Scheduled', '📅 受取予約'],
+  cancelBtn: ['✕ 取消此单', '✕ 取消此单', '✕ Cancel order', '✕ 注文を取消'],
+  cancelLeft: ['秒内可自取消（厨房未开始制作前）', '秒内可自取消（厨房未开始制作前）', 's left to self-cancel (before kitchen starts)', '秒以内は自己取消可（厨房開始前）'],
+  cancelGone: ['⏱ 已超过 60 秒犹豫期，如需取消请洽店员', '⏱ 已超过 60 秒犹豫期，如需取消请洽店员', '⏱ 60s grace period over — ask staff to cancel', '⏱ 60秒の猶予期間を過ぎました。取消はスタッフへ'],
+  cancelledTag: ['✕ 此单已取消', '✕ 此单已取消', '✕ Order cancelled', '✕ 注文は取消済み'],
+  continue: ['继续点餐', '继续点餐', 'Keep ordering', '注文を続ける'],
+  track: ['🔎 追踪进度', '🔎 追踪进度', '🔎 Track progress', '🔎 進捗を見る'],
+  notifyOn: ['🔔 通知开', '🔔 通知开', '🔔 Notify on', '🔔 通知ON'],
+  notifyOff: ['🔕 出餐通知我', '🔕 出餐通知我', '🔕 Notify me', '🔕 出来上がり通知'],
+  print: ['🖨 列印', '🖨 打印', '🖨 Print', '🖨 印刷'],
+  thanks: ['謝謝光臨・歡迎再來 🙏', '谢谢光临・欢迎再来 🙏', 'Thank you — see you again 🙏', 'ありがとうございました・またどうぞ 🙏'],
+  scan: ['掃碼查訂單進度', '扫码查订单进度', 'Scan to track order', 'スキャンで進捗確認'],
+  receiptSub: ['BEEF NOODLES · 點餐收據', 'BEEF NOODLES · 点餐收据', 'BEEF NOODLES · RECEIPT', 'BEEF NOODLES · レシート'],
+  orderNo: ['單號', '单号', 'Order', '注文番号'],
+  tableNo: ['桌號', '桌号', 'Table', 'テーブル'],
+  offlineTag: ['⚠️ 離線單（未入統計）', '⚠️ 离线单（未入统计）', '⚠️ Offline order (not recorded)', '⚠️ オフライン注文（未集計）'],
+  etaAbout: ['预计等待约', '预计等待约', 'Est. wait ~', '待ち時間 約'],
+  minUnit: ['分钟', '分钟', 'min', '分'],
+  aheadPre: ['前面', '前面', '', '前に'],
+  aheadSuf: ['单', '单', ' orders ahead', '件'],
+  waitTbd: ['预计等待时间待首单出餐后估算', '预计等待时间待首单出餐后估算', 'ETA available after first order is served', '最初の注文提供後に予測します'],
+  histTitle: ['🧾 再来一单', '🧾 再来一单', '🧾 Reorder', '🧾 再注文'],
+  histNote: ['尚无订单纪录。结帐后会自动记住最近 10 笔，一键重加购物车。', '尚无订单纪录。结账后会自动记住最近 10 笔，一键重加购物车。', 'No orders yet. The last 10 orders are remembered for one-tap reorder.', 'まだ注文履歴がありません。直近10件が自動保存され、ワンタップで再注文できます。'],
+  close: ['关闭', '关闭', 'Close', '閉じる'],
+  weightT: ['过磅', '过磅', 'Weigh', '量り売り'],
+  weightL: ['重量（兩）', '重量（两）', 'Weight (liang)', '重さ（両）'],
+  cancel: ['取消', '取消', 'Cancel', 'キャンセル'],
+  addOk: ['加入', '加入', 'Add', '追加'],
+  loginT: ['🔒 管理员登入', '🔒 管理员登入', '🔒 Admin login', '🔒 管理者ログイン'],
+  pw: ['密码', '密码', 'Password', 'パスワード'],
+  login: ['登入', '登入', 'Log in', 'ログイン'],
+  boardT: ['📋 订单看板', '📋 订单看板', '📋 Order Board', '📋 注文ボード'],
+  todayN: ['今日', '今日', 'Today', '本日'],
+  pendingN: ['待处理', '待处理', 'Pending', '未対応'],
+  servedN: ['已出餐', '已出餐', 'Served', '提供済み'],
+  making: ['🧑‍🍳 制作中', '🧑‍🍳 制作中', '🧑‍🍳 Preparing', '🧑‍🍳 調理中'],
+  startCook: ['🧑‍🍳 开始制作', '🧑‍🍳 开始制作', '🧑‍🍳 Start', '🧑‍🍳 調理開始'],
+  stopCook: ['↩ 取消制作', '↩ 取消制作', '↩ Unstart', '↩ 調理取消'],
+  serve: ['✅ 出餐', '✅ 出餐', '✅ Serve', '✅ 提供'],
+  undoServe: ['↩ 撤销出餐', '↩ 撤销出餐', '↩ Unserve', '↩ 提供取消'],
+  callNo: ['📢 叫号', '📢 叫号', '📢 Call', '📢 呼出'],
+  ticket: ['🖨 小票', '🖨 小票', '🖨 Ticket', '🖨 伝票'],
+  waited: ['已等', '已等', 'waiting', '待機'],
+  pickupBadge: ['📅 預約', '📅 预约', '📅 Scheduled', '📅 予約'],
+  allF: ['全部', '全部', 'All', '全部'],
+  pendF: ['⏳ 待处理', '⏳ 待处理', '⏳ Pending', '⏳ 未対応'],
+  servedF: ['✅ 已出餐', '✅ 已出餐', '✅ Served', '✅ 提供済み'],
+  loginHint: ['登入管理台后可标记出餐', '登入管理台后可标记出餐', 'Log in as admin to serve orders', '管理者ログインで提供操作が可能'],
+  noOrders: ['此筛选下尚无订单', '此筛选下尚无订单', 'No orders under this filter', 'この条件の注文はありません'],
+  showing: ['显示', '显示', 'Showing', '表示'],
+  nOrders: ['笔', '笔', 'orders', '件'],
+  prepT: ['📦 备料建议', '📦 备料建议', '📦 Prep advice', '📦 仕込み提案'],
+  prepBtn: ['查询备料建议', '查询备料建议', 'Load prep advice', '仕込み提案を表示'],
+  prepHint: ['近 4 周同星期几平均销量 ×1.1（纯本地统计）', '近 4 周同星期几平均销量 ×1.1（纯本地统计）', 'Same-weekday 4-week average ×1.1 (local stats)', '直近4週の同曜日平均 ×1.1（ローカル統計）'],
+  colItem: ['品项', '品项', 'Item', '品目'],
+  colAvg: ['日均', '日均', 'Avg/day', '日平均'],
+  colSug: ['建议备量', '建议备量', 'Suggested', '推奨量'],
+  prepNone: ['无历史样本，暂无法给出建议', '无历史样本，暂无法给出建议', 'No historical samples yet', '過去データがまだありません'],
+  shopT: ['🏪 店家资讯', '🏪 店家资讯', '🏪 Shop info', '🏪 店舗情報'],
+  fPhone: ['电话', '电话', 'Phone', '電話'],
+  fAddr: ['地址', '地址', 'Address', '住所'],
+  fMap: ['地图链接（http/https）', '地图链接（http/https）', 'Map link (http/https)', '地図リンク（http/https）'],
+  fNotice: ['公告（≤200 字，显示于首页）', '公告（≤200 字，显示于首页）', 'Notice (≤200 chars, shown on homepage)', 'お知らせ（≤200字・トップに表示）'],
+  save: ['保存', '保存', 'Save', '保存'],
+  added: ['已加入', '已加入', 'Added', '追加しました'],
+  cancelledOk: ['✕ 订单已取消', '✕ 订单已取消', '✕ Order cancelled', '✕ 注文を取消しました'],
+  keyHint: ['⌨ ↑↓ 选单・Enter 出餐・P 列印小票', '⌨ ↑↓ 选单・Enter 出餐・P 打印小票', '⌨ ↑↓ select · Enter serve · P print', '⌨ ↑↓ 選択・Enter 提供・P 印刷'],
+  pickupBanner1: ['您的订单 ', '您的订单 ', 'Order ', 'ご注文 '],
+  pickupBanner2: [' 已出餐，请至柜台取餐！', ' 已出餐，请至柜台取餐！', ' is ready — pick up at the counter!', ' が出来上がりました。カウンターへどうぞ！'],
+  closedBanner1: ['目前休息中（營業時間 ', '目前休息中（营业时间 ', 'Currently closed (hours ', '現在休憩中（営業時間 '],
+  closedBanner2: ['），暫停下單；可先加入購物車，營業後再結帳。', '），暂停下单；可先加入购物车，营业后再结账。', ') — ordering paused; build your cart and check out later.', '）— 注文停止中。カートに追加して営業後に会計できます。'],
+  offlineBanner: ['离线模式：无法连接服务器，点餐仅本地计价，结帐不会存入营业统计。', '离线模式：无法连接服务器，点餐仅本地计价，结账不会存入营业统计。', 'Offline mode: local pricing only; checkout will not be recorded.', 'オフラインモード：ローカル計算のみ。会計は記録されません。'],
+};
+function t(k) { const r = I18N[k]; if (!r) return k; const v = r[LANG_IDX[S.lang] || 0]; return v == null ? r[0] : v; }
+function shopName() { return SHOP_I18N[LANG_IDX[S.lang] || 0]; }
+function itemName(it) {
+  if (!it) return '';
+  if (S.lang === 'cn') return toSimp(it.name);
+  if (S.lang === 'en') return it.en || it.name;
+  if (S.lang === 'ja') return it.ja || it.name;
+  return it.name;
+}
+/* 服务端回传的名称（无 id）按基名反查翻译；自訂品项无 en/ja 回退基名 */
+function dispName(name) {
+  const it = S.items.find(i => i.name === name);
+  if (it) return itemName(it);
+  return S.lang === 'cn' ? toSimp(name) : name;
+}
+function catName(c) {
+  if (S.lang === 'cn') return toSimp(c.name);
+  const m = CAT_I18N[c.id];
+  return (S.lang === 'en' || S.lang === 'ja') && m ? m[S.lang] : c.name;
+}
+function unitLabel(u) {
+  if (S.lang === 'cn') return toSimp(u);
+  const m = UNIT_I18N[u];
+  return (S.lang === 'en' || S.lang === 'ja') && m ? m[S.lang] : u;
+}
 
 /* ══ 语音解析引擎（纯函数，可单测）══ */
 const S2T = { '面':'麵','杂':'雜','汤':'湯','饺':'餃','馄':'餛','饨':'飩','炖':'燉','综':'綜','酱':'醬','丝':'絲','阳':'陽','细':'細','烫':'燙','卤':'滷','轮':'輪','带':'帶','页':'頁','干':'干','两':'兩','钟':'鐘' };
@@ -365,6 +570,10 @@ const S = {
   /* v1.9.0 语音回读 / 连续聆听 / 营业时间 / 月报·品项趋势·搜索 */
   readback: true, micCont: false, biz: null, bizTimer: null,
   adminMonth: '', adminMonthly: null, itemTrend: null, searchQ: '', searchRes: null,
+  /* v2.0.0 多语 / 字号 / 菜单搜索·常点 / 预约 / 自取消 / 看板三态·键盘 / 备料·店家 */
+  lang: 'tw', font: 100, menuQ: '', pickupVal: '', shopInfo: null,
+  cancelInfo: null, cancelUntil: 0, cancelTimer: null,
+  boardKey: -1, boardList: [], prepAdvice: null,
 };
 const NOTE_CHIPS = ['內用', '外帶', '不加蔥', '不加香菜', '小辣', '中辣', '大辣'];
 function toggleNoteChip(c) {
@@ -400,10 +609,23 @@ function addToCart(id, spec, qty, weight) {
   }
   const ex = S.cart.find(l => l.id === id && l.spec === spec && (it.mode !== 'weight' || l.weight === weight));
   if (ex) ex.qty = Math.min(99, ex.qty + qty);
-  else S.cart.push({ id, spec: spec || '', qty, weight: weight || 0 });
+  else S.cart.push({ id, spec: spec || '', qty, weight: weight || 0, note: '' });
   return true;
 }
 function visibleItems() { return S.items.filter(i => !i.weekend || S.weekend); }
+/* v2.0.0 常点收藏：本地历史按品项累计份数排序（纯客户端，无服务端改动） */
+function favItems() {
+  const cnt = {};
+  for (const e of loadHistory()) for (const l of e.lines || []) cnt[l.id] = (cnt[l.id] || 0) + (l.qty || 1);
+  return visibleItems().filter(i => cnt[i.id]).sort((a, b) => (cnt[b.id] || 0) - (cnt[a.id] || 0));
+}
+/* v2.0.0 菜单搜索：跨分类匹配 基名/简中/en/ja（大小写不敏感） */
+function searchItems(q) {
+  const s = String(q).trim().toLowerCase();
+  if (!s) return null;
+  return visibleItems().filter(i =>
+    [i.name, toSimp(i.name), i.en || '', i.ja || ''].some(n => n.toLowerCase().includes(s)));
+}
 
 /* ══ 主题 / 购物车持久化 ══ */
 function initTheme() {
@@ -436,7 +658,7 @@ function restoreCart() {
       if (!it || (it.weekend && !S.weekend) || it.soldOut) continue;
       if (it.mode === 'weight' && !(l.weight > 0)) continue;
       if (!(l.qty >= 1)) continue;
-      S.cart.push({ id: l.id, spec: l.spec || '', qty: Math.min(99, Math.floor(l.qty)), weight: l.weight || 0 });
+      S.cart.push({ id: l.id, spec: l.spec || '', qty: Math.min(99, Math.floor(l.qty)), weight: l.weight || 0, note: String(l.note || '').slice(0, 20) });
     }
   } catch {}
 }
@@ -446,75 +668,96 @@ const app = typeof document !== 'undefined' ? document.getElementById('app') : n
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function specLabel(l) {
   const it = itemById(l.id);
-  if (it.mode === 'size') return l.spec === 'small' ? '小' : '大';
-  if (it.mode === 'weight') return l.weight + ' 兩';
-  return it.unit || '份';
+  if (it.mode === 'size') return l.spec === 'small' ? t('small') : t('big');
+  if (it.mode === 'weight') return l.weight + ' ' + unitLabel('兩');
+  return unitLabel(it.unit || '份');
 }
 function render() {
   if (!app) return;
   saveCart();
   const cats = S.menu.categories.filter(c => !c.weekendOnly || S.weekend);
-  if (!cats.some(c => c.id === S.tab)) S.tab = cats[0].id;
+  if (S.tab !== 'fav' && !cats.some(c => c.id === S.tab)) S.tab = cats[0].id;
   const cat = cats.find(c => c.id === S.tab);
-  const items = visibleItems().filter(i => i.cat === S.tab);
-  let h = `<header class="top"><h1>🍜 ${esc(S.menu.shop)}</h1>
+  const found = searchItems(S.menuQ);
+  const items = found ? found : S.tab === 'fav' ? favItems() : visibleItems().filter(i => i.cat === S.tab);
+  let h = `<header class="top"><h1>🍜 ${esc(shopName())}</h1>
     <span class="badge">${esc(S.today || '')}</span>
-    ${S.weekend ? '<span class="badge wk">六日限定供应中</span>' : ''}
-    <span class="badge veg">燙青菜 今日 $${S.vegPrice}</span>
+    ${S.weekend ? `<span class="badge wk">${t('weekendOn')}</span>` : ''}
+    <span class="badge veg">${t('vegToday')} $${S.vegPrice}</span>
     <span class="spacer"></span>
+    <select class="langsel" id="lang-sel" aria-label="Language">
+      <option value="tw"${S.lang === 'tw' ? ' selected' : ''}>繁中</option>
+      <option value="cn"${S.lang === 'cn' ? ' selected' : ''}>简中</option>
+      <option value="en"${S.lang === 'en' ? ' selected' : ''}>English</option>
+      <option value="ja"${S.lang === 'ja' ? ' selected' : ''}>日本語</option></select>
+    <span class="fontctl">🔠<input type="range" id="font-range" min="80" max="160" step="10" value="${S.font}" aria-label="字級 80–160%"><span id="font-val">${S.font}%</span></span>
     <button class="btn ghost small" data-act="theme">${S.theme === 'dark' ? '☀️' : '🌙'}</button>
-    <button class="btn ghost small" data-act="history-open">🧾 再来一单</button>
-    <button class="btn ghost small" data-act="lookup-open">🔎 查单</button>
-    <button class="btn ghost small" data-act="board-open">📋 订单看板</button>
-    <button class="btn ghost small" data-act="admin-open">${S.admin ? '🔓 管理台' : '🔒 管理'}</button></header>`;
-  if (S.pickup) h += `<div class="pickup">🔔 您的订单 ${esc(S.pickup)} 已出餐，请至柜台取餐！<button data-act="pickup-close" aria-label="关闭提醒">✕</button></div>`;
-  if (S.biz && S.biz.enabled && !S.biz.openNow) h += `<div class="offline closedbanner">🕒 目前休息中（營業時間 ${esc(S.biz.open)}–${esc(S.biz.close)}），暫停下單；可先加入購物車，營業後再結帳。</div>`;
-  if (S.offline) h += `<div class="offline">⚠️ 离线模式：无法连接服务器，点餐仅本地计价，结帐不会存入营业统计。</div>`;
-  h += `<div class="tabs">${cats.map(c => `<button class="${c.id === S.tab ? 'on' : ''}" style="--cat:var(--c-${c.id})" data-act="tab" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div>`;
+    <button class="btn ghost small" data-act="history-open">${t('reorder')}</button>
+    <button class="btn ghost small" data-act="lookup-open">${t('lookup')}</button>
+    <button class="btn ghost small" data-act="board-open">${t('board')}</button>
+    <button class="btn ghost small" data-act="admin-open">${S.admin ? t('adminOpen') : t('admin')}</button></header>`;
+  if (S.pickup) h += `<div class="pickup">🔔 ${t('pickupBanner1')}${esc(S.pickup)}${t('pickupBanner2')}<button data-act="pickup-close" aria-label="关闭提醒">✕</button></div>`;
+  if (S.shopInfo && S.shopInfo.notice) h += `<div class="noticebar">📢 ${esc(S.shopInfo.notice)}</div>`;
+  if (S.biz && S.biz.enabled && !S.biz.openNow) h += `<div class="offline closedbanner">🕒 ${t('closedBanner1')}${esc(S.biz.open)}–${esc(S.biz.close)}${t('closedBanner2')}</div>`;
+  if (S.offline) h += `<div class="offline">⚠️ ${t('offlineBanner')}</div>`;
+  h += `<div class="searchbar"><input type="text" id="menu-q" placeholder="${t('searchPh')}" maxlength="30" value="${esc(S.menuQ)}"></div>`;
+  h += `<div class="tabs">${cats.map(c => `<button class="${c.id === S.tab && !found ? 'on' : ''}" style="--cat:var(--c-${c.id})" data-act="tab" data-id="${c.id}">${esc(catName(c))}</button>`).join('')}<button class="${S.tab === 'fav' && !found ? 'on' : ''}" style="--cat:var(--c-weekend)" data-act="tab" data-id="fav">${t('fav')}</button></div>`;
   h += `<div class="layout"><div>`;
-  if (cat.note) h += `<div class="note">📌 ${esc(cat.note)}</div>`;
-  h += `<div class="grid">`;
+  if (cat && cat.note && !found && S.tab !== 'fav') h += `<div class="note">📌 ${esc(S.lang === 'cn' ? toSimp(cat.note) : cat.note)}</div>`;
+  if (!items.length && (found || S.tab === 'fav')) h += `<div class="note">${found ? t('searchNone') : t('favEmpty')}</div>`;
+  h += `<div class="grid" id="menu-grid">`;
   for (const it of items) {
-    h += `<div class="card${it.soldOut ? ' soldout' : ''}" style="--cat:var(--c-${it.cat})"><div class="nm">${esc(it.name)}${it.custom ? ' <span class="tagnew">新</span>' : ''}${it.soldOut ? ' <span class="tagsold">今日售完</span>' : ''}</div>`;
+    h += `<div class="card${it.soldOut ? ' soldout' : ''}" style="--cat:var(--c-${it.cat})"><div class="nm">${esc(itemName(it))}${it.custom ? ` <span class="tagnew">${t('newTag')}</span>` : ''}${it.soldOut ? ` <span class="tagsold">${t('soldTag')}</span>` : ''}</div>`;
     if (it.mode === 'size') {
-      h += `<div class="sub">大 / 小</div><div class="prices">
-        <button data-act="add" data-id="${it.id}" data-spec="large" ${it.soldOut ? 'disabled' : ''}>大 $${it.large}</button>
-        <button data-act="add" data-id="${it.id}" data-spec="small" ${it.soldOut ? 'disabled' : ''}>小 $${it.small}</button></div>`;
+      h += `<div class="sub">${t('sizeHint')}</div><div class="prices">
+        <button data-act="add" data-id="${it.id}" data-spec="large" ${it.soldOut ? 'disabled' : ''}>${t('big')} $${it.large}</button>
+        <button data-act="add" data-id="${it.id}" data-spec="small" ${it.soldOut ? 'disabled' : ''}>${t('small')} $${it.small}</button></div>`;
     } else if (it.mode === 'weight') {
-      h += `<div class="sub">每兩 $${it.price}・过磅</div><div class="prices">
-        <button data-act="add" data-id="${it.id}" ${it.soldOut ? 'disabled' : ''}>⚖️ 输入重量</button></div>`;
+      h += `<div class="sub">${t('perLiang')} $${it.price}・${t('weigh')}</div><div class="prices">
+        <button data-act="add" data-id="${it.id}" ${it.soldOut ? 'disabled' : ''}>${t('weighBtn')}</button></div>`;
     } else {
       const p = it.daily ? S.vegPrice : it.price;
-      h += `<div class="sub">$${p} / ${esc(it.unit || '份')}${it.daily ? '・每日调价' : ''}</div><div class="prices">
-        <button data-act="add" data-id="${it.id}" ${it.soldOut ? 'disabled' : ''}>＋ 加入</button></div>`;
+      h += `<div class="sub">$${p} / ${esc(unitLabel(it.unit || '份'))}${it.daily ? '・' + t('daily') : ''}</div><div class="prices">
+        <button data-act="add" data-id="${it.id}" ${it.soldOut ? 'disabled' : ''}>${t('join')}</button></div>`;
     }
     h += `</div>`;
   }
   h += `</div></div>`;
   /* 购物车 */
-  h += `<div class="cart"><h2>🛒 购物车（${cartCount()} 件）</h2>`;
-  if (!S.cart.length) h += `<div class="empty">尚未点餐。点击品项加入，或按下方 🎤 语音点餐。</div>`;
+  h += `<div class="cart"><h2>${t('cart')}（${cartCount()} ${t('items')}）</h2>`;
+  if (!S.cart.length) h += `<div class="empty">${t('emptyCart')}</div>`;
   for (let i = 0; i < S.cart.length; i++) {
     const l = S.cart[i], it = itemById(l.id);
-    h += `<div class="cline"><div class="cn"><i class="dot" style="background:var(--c-${it.cat})"></i><div class="ct"><b>${esc(it.name)}</b><span>${esc(specLabel(l))} × $${unitPrice(it, l.spec)}${it.mode === 'weight' ? '/兩' : ''}</span></div></div>
+    h += `<div class="cline"><div class="cn"><i class="dot" style="background:var(--c-${it.cat})"></i><div class="ct"><b>${esc(itemName(it))}</b><span>${esc(specLabel(l))} × $${unitPrice(it, l.spec)}${it.mode === 'weight' ? '/' + unitLabel('兩') : ''}</span>
+      <input type="text" class="lnote" id="lnote-${i}" maxlength="20" placeholder="${t('lineNotePh')}" value="${esc(l.note || '')}"></div></div>
       <div class="step"><button data-act="dec" data-i="${i}">−</button><span class="q">${l.qty}</span><button data-act="inc" data-i="${i}">＋</button></div>
       <div class="lt">$${lineTotal(l)}</div>
       <button class="del" data-act="del" data-i="${i}">✕</button></div>`;
   }
-  h += `<div class="total"><span>总计</span><span class="amt">$${cartTotal()}</span></div>
-    <input type="text" id="table-no" placeholder="🪑 內用桌号（选填）" maxlength="8" value="${esc(S.tableVal)}">
-    <input type="text" id="note" placeholder="备注（选填）" value="${esc(S.noteVal)}">
-    <div class="nchips">${NOTE_CHIPS.map(c => `<button class="${S.noteVal.split(/\s+/).includes(c) ? 'on' : ''}" data-act="note-chip" data-chip="${c}">${c}</button>`).join('')}</div>
-    <div class="acts"><button class="btn ghost" data-act="clear" ${S.cart.length ? '' : 'disabled'}>清空</button>
-    <button class="btn" data-act="checkout" ${S.cart.length && !S.checking && bizOpenClient() ? '' : 'disabled'}>${S.checking ? '结帐中…' : !bizOpenClient() ? '🕒 休息中' : '结帐 $' + cartTotal()}</button></div></div></div>`;
+  h += `<div class="total"><span>${t('total')}</span><span class="amt">$${cartTotal()}</span></div>
+    <input type="text" id="table-no" placeholder="${t('tablePh')}" maxlength="8" value="${esc(S.tableVal)}">
+    <input type="text" id="note" placeholder="${t('notePh')}" value="${esc(S.noteVal)}">
+    <div class="nchips">${NOTE_CHIPS.map(c => `<button class="${S.noteVal.split(/\s+/).includes(c) ? 'on' : ''}" data-act="note-chip" data-chip="${c}">${S.lang === 'cn' ? toSimp(c) : c}</button>`).join('')}</div>
+    <label class="mnote" for="pickup-at">${t('pickupPh')}</label>
+    <input type="time" id="pickup-at" value="${esc(S.pickupVal)}" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:14px;margin:4px 0 6px;font-family:inherit;background:var(--card);color:var(--ink)">
+    <div class="acts"><button class="btn ghost" data-act="clear" ${S.cart.length ? '' : 'disabled'}>${t('clear')}</button>
+    <button class="btn" data-act="checkout" ${S.cart.length && !S.checking && bizOpenClient() ? '' : 'disabled'}>${S.checking ? t('checking') : !bizOpenClient() ? t('rest') : t('checkout') + ' $' + cartTotal()}</button></div></div></div>`;
+  /* v2.0.0 店家资讯 footer（管理台设定，menu API 同步） */
+  const si = S.shopInfo;
+  if (si && (si.phone || si.address || si.mapUrl)) {
+    h += `<footer class="shopfoot"><b>🏪 ${esc(shopName())}</b>
+      ${si.phone ? `<span>📞 <a href="tel:${esc(si.phone)}">${esc(si.phone)}</a></span>` : ''}
+      ${si.address ? `<span>📍 ${esc(si.address)}</span>` : ''}
+      ${si.mapUrl ? `<span>🗺 <a href="${esc(si.mapUrl)}" target="_blank" rel="noopener">Map</a></span>` : ''}</footer>`;
+  }
   /* 语音栏 */
   h += `<div class="voicebar">
     <button class="mic ${S.recOn ? 'rec' : ''}" data-act="mic">${S.recOn ? '⏹' : '🎤'}</button>
-    <input type="text" id="voice-text" placeholder="语音点餐：说「牛大兩碗、牛筋三兩、青菜一份」等简称，或输入文字">
-    <button class="btn small" data-act="voice-send">送出</button>
-    <button class="btn ghost small" data-act="voice-help">简称</button>
-    <button class="btn ghost small" data-act="readback-toggle" title="语音回读加入结果">${S.readback ? '🔊 回读开' : '🔇 回读关'}</button>
-    <button class="btn ghost small" data-act="mic-cont" title="连续聆听：讲完一句继续听">${S.micCont ? '🎙 连续聆听' : '🎤 单句模式'}</button>
+    <input type="text" id="voice-text" placeholder="${t('voicePh')}">
+    <button class="btn small" data-act="voice-send">${t('send')}</button>
+    <button class="btn ghost small" data-act="voice-help">${t('shorts')}</button>
+    <button class="btn ghost small" data-act="readback-toggle" title="语音回读加入结果">${S.readback ? t('rbOn') : t('rbOff')}</button>
+    <button class="btn ghost small" data-act="mic-cont" title="连续聆听：讲完一句继续听">${S.micCont ? t('micContOn') : t('micSingle')}</button>
     <span class="vs">${esc(S.voiceHint)}</span></div>`;
   if (S.modal) h += renderModal();
   app.innerHTML = h;
@@ -524,42 +767,47 @@ function renderModal() {
   let inner = '';
   if (m.type === 'weight') {
     const it = itemById(m.id);
-    inner = `<h3>⚖️ ${esc(it.name)}・过磅</h3>
-      <label>重量（兩）每兩 $${it.price}</label>
+    inner = `<h3>⚖️ ${esc(itemName(it))}・${t('weightT')}</h3>
+      <label>${t('weightL')} ${t('perLiang')} $${it.price}</label>
       <input type="number" id="weight-in" min="0.1" max="100" step="0.1" value="1">
-      <div class="row"><button class="btn ghost" data-act="modal-close">取消</button>
-      <button class="btn" data-act="weight-ok" data-id="${m.id}">加入</button></div>`;
+      <div class="row"><button class="btn ghost" data-act="modal-close">${t('cancel')}</button>
+      <button class="btn" data-act="weight-ok" data-id="${m.id}">${t('addOk')}</button></div>`;
   } else if (m.type === 'receipt') {
     const r = m.data;
     let notifyOn = false;
     try { notifyOn = localStorage.getItem('order_pickup_notify') === '1'; } catch {}
+    const canCancel = r.pick && S.cancelInfo && S.cancelInfo.no === r.no && Date.now() < S.cancelUntil && !r.cancelled;
     inner = `<div id="receipt-print" class="receipt">
-      <div class="rhead"><div class="shop">🍜 ${esc(S.menu.shop)}</div><div class="sub">BEEF NOODLES · 點餐收據</div></div>
-      <div class="meta"><span>單號 ${esc(r.no || '離線')}</span><span>${esc(r.date || S.today)}</span></div>
-      ${r.table ? `<div class="meta"><span>🪑 桌號 ${esc(r.table)}</span></div>` : ''}
-      ${r.offline ? '<div class="meta">⚠️ 離線單（未入統計）</div>' : ''}
-      ${r.lines.map(l => { const cit = itemById(l.itemId || l.id); return `<div class="rl"><span class="rn" style="color:var(--c-${cit ? cit.cat : 'noodle'})">${esc(l.name)}${l.spec === 'large' ? '(大)' : l.spec === 'small' ? '(小)' : l.spec === 'weight' ? '(' + l.weight + '兩)' : ''}</span><span class="rq">×${l.qty}</span><span class="rp">$${l.lineTotal}</span></div>`; }).join('')}
-      <div class="rt"><span>總計</span><span class="amt">$${r.total}</span></div>
-      ${r.no && !r.offline ? `<div class="rqrwrap">${qrSvg(orderUrl(r.no), 96)}<div class="rqrnote">掃碼查訂單進度</div></div>` : ''}
-      <div class="rfoot">謝謝光臨・歡迎再來 🙏</div></div>
-      ${r.no && !r.offline ? `<div class="note">⏱ ${r.etaMin != null ? '预计等待约 ' + r.etaMin + ' 分钟' : '预计等待时间待首单出餐后估算'}（前面 ${r.ahead || 0} 单）・🔗 /?no=${esc(r.no)}</div>` : ''}
-      <div class="row"><button class="btn ghost" data-act="modal-close">继续点餐</button>
-      ${r.no && !r.offline ? `<button class="btn ghost" data-act="lookup-open" data-no="${esc(r.no)}">🔎 追踪进度</button>
-      <button class="btn ghost" data-act="pickup-notify">${notifyOn ? '🔔 通知开' : '🔕 出餐通知我'}</button>` : ''}
-      <button class="btn" data-act="print">🖨 列印</button></div>`;
+      <div class="rhead"><div class="shop">🍜 ${esc(shopName())}</div><div class="sub">${t('receiptSub')}</div></div>
+      <div class="meta"><span>${t('orderNo')} ${esc(r.no || 'OFFLINE')}</span><span>${esc(r.date || S.today)}</span></div>
+      ${r.table ? `<div class="meta"><span>🪑 ${t('tableNo')} ${esc(r.table)}</span></div>` : ''}
+      ${r.offline ? `<div class="meta">${t('offlineTag')}</div>` : ''}
+      ${r.cancelled ? `<div class="meta">${t('cancelledTag')}</div>` : ''}
+      ${r.lines.map(l => { const cit = itemById(l.itemId || l.id); const nm = cit ? itemName(cit) : dispName(l.name); return `<div class="rl"><span class="rn" style="color:var(--c-${cit ? cit.cat : 'noodle'})">${esc(nm)}${l.spec === 'large' ? '(' + t('big') + ')' : l.spec === 'small' ? '(' + t('small') + ')' : l.spec === 'weight' ? '(' + l.weight + unitLabel('兩') + ')' : ''}${l.note ? '〔' + esc(l.note) + '〕' : ''}</span><span class="rq">×${l.qty}</span><span class="rp">$${l.lineTotal}</span></div>`; }).join('')}
+      <div class="rt"><span>${t('total')}</span><span class="amt">$${r.total}</span></div>
+      ${r.pick ? `<div class="pickcode"><div class="pl">${t('pickLabel')}</div><div class="pc">${esc(r.pick)}</div>${r.pickup ? `<div class="pl">${t('pickupAt')} ${esc(r.pickup)}</div>` : ''}</div>` : ''}
+      ${r.no && !r.offline ? `<div class="rqrwrap">${qrSvg(orderUrl(r.no), 96)}<div class="rqrnote">${t('scan')}</div></div>` : ''}
+      <div class="rfoot">${t('thanks')}</div></div>
+      ${canCancel ? `<div class="cancelbar"><button class="btn ghost small" data-act="order-cancel" data-no="${esc(r.no)}" data-key="${esc(S.cancelInfo.key)}">${t('cancelBtn')}</button><span><b id="cancel-left">${Math.max(0, Math.ceil((S.cancelUntil - Date.now()) / 1000))}</b> ${t('cancelLeft')}</span></div>` : r.pick && !r.cancelled ? `<div class="cancelbar">${t('cancelGone')}</div>` : ''}
+      ${r.no && !r.offline ? `<div class="note">⏱ ${r.etaMin != null ? t('etaAbout') + ' ' + r.etaMin + ' ' + t('minUnit') : t('waitTbd')}（${t('aheadPre')} ${r.ahead || 0} ${t('aheadSuf')}）・🔗 /?no=${esc(r.no)}</div>` : ''}
+      <div class="row"><button class="btn ghost" data-act="modal-close">${t('continue')}</button>
+      ${r.no && !r.offline ? `<button class="btn ghost" data-act="lookup-open" data-no="${esc(r.no)}">${t('track')}</button>
+      <button class="btn ghost" data-act="pickup-notify">${notifyOn ? t('notifyOn') : t('notifyOff')}</button>` : ''}
+      <button class="btn" data-act="print">${t('print')}</button></div>`;
   } else if (m.type === 'history') {
     const h = loadHistory();
-    inner = `<h3>🧾 再来一单（最近 ${h.length} 笔）</h3>
-      ${h.length ? h.map(e => `<div class="ordrow"><span class="on">${esc(e.no)}</span><span class="oi">${esc(e.date)}${e.table ? '・🪑' + esc(e.table) : ''}・${e.lines.map(l => esc(l.name) + '×' + l.qty).join('、')}</span><b>$${e.total}</b><button class="btn small" data-act="reorder" data-no="${esc(e.no)}">🧾 再来一单</button></div>`).join('') : '<div class="note">尚无订单纪录。结帐后会自动记住最近 10 笔，一键重加购物车。</div>'}
-      <div class="row"><button class="btn" data-act="modal-close">关闭</button></div>`;
+    inner = `<h3>${t('histTitle')}（${h.length}）</h3>
+      ${h.length ? h.map(e => `<div class="ordrow"><span class="on">${esc(e.no)}</span><span class="oi">${esc(e.date)}${e.table ? '・🪑' + esc(e.table) : ''}・${e.lines.map(l => esc(dispName(l.name)) + '×' + l.qty).join('、')}</span><b>$${e.total}</b><button class="btn small" data-act="reorder" data-no="${esc(e.no)}">${t('reorder')}</button></div>`).join('') : `<div class="note">${t('histNote')}</div>`}
+      <div class="row"><button class="btn" data-act="modal-close">${t('close')}</button></div>`;
   } else if (m.type === 'login') {
-    inner = `<h3>🔒 管理员登入</h3><label>密码</label>
+    inner = `<h3>${t('loginT')}</h3><label>${t('pw')}</label>
       <input type="password" id="admin-pw">
-      <div class="row"><button class="btn ghost" data-act="modal-close">取消</button>
-      <button class="btn" data-act="login-ok">登入</button></div>`;
+      <div class="row"><button class="btn ghost" data-act="modal-close">${t('cancel')}</button>
+      <button class="btn" data-act="login-ok">${t('login')}</button></div>`;
   } else if (m.type === 'admin') {
     const d = S.adminData || { stats: null, orders: [], history: [], trend: [], audit: [] };
     const ad = S.adminDate || S.today;
+    const si = S.shopInfo || {};
     inner = `<h3>🔓 管理台</h3>
       ${S.mustChange ? '<div class="offline">🔐 仍在使用初始密碼！請立即於下方「修改密碼」更換，確保管理台安全。</div>' : ''}
       <div class="adminsec"><h4>📅 查询日期</h4>
@@ -633,6 +881,18 @@ function renderModal() {
       ${(d.orders || []).slice().reverse().slice(0, 30).map(o => `<div class="ordrow"><span class="on">${esc(o.no)}</span><span class="oi">${o.items.map(i => esc(i.name) + '×' + i.qty).join('、')}</span><b>$${o.total}</b>${o.status === 'void' ? '<span class="void">已作废</span>' : `<button class="btn ghost small" data-act="void" data-id="${o.id}">作废</button>`}</div>`).join('') || '<div class="note">尚无订单</div>'}</div>
       <div class="adminsec"><h4>🧾 操作審計（最近 50 筆）</h4>
       ${d.audit && d.audit.length ? `<table><tr><th>時間</th><th>操作</th><th>詳情</th><th>IP</th></tr>${d.audit.slice(0, 50).map(a => `<tr><td>${esc(String(a.at).slice(5, 16).replace('T', ' '))}</td><td>${esc(a.action)}</td><td>${esc(a.detail)}</td><td>${esc(a.ip)}</td></tr>`).join('')}</table>` : '<div class="note">尚無紀錄</div>'}</div>
+      <div class="adminsec"><h4>${t('prepT')}</h4>
+      <div class="mnote">${t('prepHint')}</div>
+      <div class="bhead"><button class="btn small" data-act="prep-load">${t('prepBtn')}</button></div>
+      ${S.prepAdvice ? (S.prepAdvice.items.length ? `<div class="mnote">${esc(S.prepAdvice.date)}・樣本 ${S.prepAdvice.samples}/4 週（${S.prepAdvice.basedOn.map(esc).join('、') || '—'}）</div>
+      <table><tr><th>${t('colItem')}</th><th class="right">${t('colAvg')}</th><th class="right">${t('colSug')}</th></tr>
+      ${S.prepAdvice.items.map(r => `<tr><td>${esc(dispName(r.name))}</td><td class="right">${r.avgUnits}${r.avgLiang ? '・' + r.avgLiang + ' 兩' : ''}</td><td class="right"><b>${r.suggest}</b>${r.suggestLiang ? '・<b>' + r.suggestLiang + ' 兩</b>' : ''}</td></tr>`).join('')}</table>` : `<div class="note">${t('prepNone')}</div>`) : ''}</div>
+      <div class="adminsec"><h4>${t('shopT')}</h4>
+      <label>${t('fPhone')}</label><input type="text" id="shop-phone" maxlength="20" value="${esc(si.phone || '')}">
+      <label>${t('fAddr')}</label><input type="text" id="shop-addr" maxlength="80" value="${esc(si.address || '')}">
+      <label>${t('fMap')}</label><input type="text" id="shop-map" maxlength="200" value="${esc(si.mapUrl || '')}">
+      <label>${t('fNotice')}</label><input type="text" id="shop-notice" maxlength="200" value="${esc(si.notice || '')}">
+      <div class="row"><button class="btn small" data-act="shop-save">${t('save')}</button></div></div>
       <div class="adminsec"><h4>🔑 修改密码</h4><input type="password" id="new-pw" placeholder="新密码（8 字以上）">
       <div class="row"><button class="btn ghost" data-act="pw-save">修改</button></div></div>
       <div class="row"><button class="btn ghost" data-act="logout">登出</button>
@@ -650,28 +910,41 @@ function renderModal() {
       shown = list.length;
       const tvFocus = S.boardTV && list.length ? S.tvIdx % list.length : -1;
       list.forEach((o, idx) => {
-        const t = String(o.at || '').slice(11, 16);
+        const tme = String(o.at || '').slice(11, 16);
         const st = o.servedAt ? String(o.servedAt).slice(11, 16) : '';
         const ageMin = o.served ? 0 : Math.max(0, Math.floor((Date.now() - Date.parse(o.at)) / 60000));
         const late = !o.served && ageMin >= 10;
         const seq = S.boardSort === 'time' ? `<span class="bseq">#${idx + 1}</span> ` : '';
         const chk = S.admin && !o.served && !S.boardTV ? `<input type="checkbox" class="bchk" data-act="board-sel" data-no="${esc(o.no)}" ${S.boardSel.includes(o.no) ? 'checked' : ''} aria-label="选取 ${esc(o.no)}"> ` : '';
         const timeLine = o.served
-          ? `<span class="sv">✅ ${esc(st || t)} 出餐</span>`
-          : `<span>⏳ 已等 ${ageMin} 分钟</span>`;
-        cards += `<div class="bcard ${o.served ? 'served' : 'pending'}${late ? ' late' : ''}${fresh.has(o.no) ? ' fresh' : ''}${idx === tvFocus ? ' tvfocus' : ''}">
-          <div class="bn"><span>${chk}${seq}${esc(o.no)}</span><span class="bt">🕐 ${esc(t)}</span></div>
-          <div class="bi">${o.items.map(i => esc(i.name) + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + ' ×' + i.qty).join('<br>')}</div>
+          ? `<span class="sv">✅ ${esc(st || tme)}</span>`
+          : `<span>⏳ ${t('waited')} ${ageMin} ${t('minUnit')}</span>`;
+        const stCls = o.served ? 'served' : o.preparing ? 'making' : 'pending';
+        const stTxt = o.served ? '✅ ' + t('servedN') : o.preparing ? t('making') : late ? '⚠️ ' + t('pendingN') + ' ' + ageMin + ' ' + t('minUnit') : '⏳ ' + t('pendingN');
+        cards += `<div class="bcard ${stCls}${late ? ' late' : ''}${fresh.has(o.no) ? ' fresh' : ''}${idx === tvFocus ? ' tvfocus' : ''}${S.admin && !S.boardTV && idx === S.boardKey ? ' bkeys' : ''}">
+          <div class="bn"><span>${chk}${seq}${esc(o.no)}</span><span class="bt">🕐 ${esc(tme)}</span></div>
+          ${o.pick ? `<div class="bpick">🎫 ${esc(o.pick)}${o.pickup ? ` <span class="pickbadge">${t('pickupBadge')} ${esc(o.pickup)}</span>` : ''}</div>` : ''}
+          <div class="bi">${o.items.map(i => esc(dispName(i.name)) + (i.spec === 'large' ? '(' + t('big') + ')' : i.spec === 'small' ? '(' + t('small') + ')' : i.spec === 'weight' ? '(' + i.weight + unitLabel('兩') + ')' : '') + ' ×' + i.qty + (i.note ? '〔' + esc(i.note) + '〕' : '')).join('<br>')}</div>
           ${o.note ? `<div class="bnote">📝 ${esc(o.note)}</div>` : ''}
           <div class="btime">${timeLine}${o.table ? `<span class="btable">🪑 ${esc(o.table)}</span>` : ''}</div>
-          <div class="bf"><span class="bstatus ${o.served ? 's' : 'p'}">${o.served ? '✅ 已出餐' : late ? '⚠️ 待处理 ' + ageMin + ' 分' : '⏳ 待处理'}</span><b>$${o.total}</b></div>
-          ${S.admin && !S.boardTV ? `<button class="btn ${o.served ? 'ghost' : ''} small" data-act="serve" data-no="${esc(o.no)}" data-served="${o.served ? '0' : '1'}">${o.served ? '↩ 撤销出餐' : '✅ 出餐'}</button>` : ''}
+          <div class="bf"><span class="bstatus ${o.served ? 's' : o.preparing ? 'm' : 'p'}">${stTxt}</span><b>$${o.total}</b></div>
+          ${S.admin && !S.boardTV ? `<div class="bops">
+            ${o.served
+              ? `<button class="btn ghost small" data-act="serve" data-no="${esc(o.no)}" data-served="0">${t('undoServe')}</button>
+                 <button class="btn ghost small" data-act="call-no" data-no="${esc(o.no)}">${t('callNo')}</button>`
+              : `${o.preparing
+                  ? `<button class="btn ghost small" data-act="prepare" data-no="${esc(o.no)}" data-on="0">${t('stopCook')}</button>`
+                  : `<button class="btn ghost small" data-act="prepare" data-no="${esc(o.no)}" data-on="1">${t('startCook')}</button>`}
+                 <button class="btn small" data-act="serve" data-no="${esc(o.no)}" data-served="1">${t('serve')}</button>`}
+            <button class="btn ghost small" data-act="ticket-print" data-no="${esc(o.no)}">${t('ticket')}</button></div>` : ''}
         </div>`;
       });
+      S.boardList = list.map(o => o.no);
+      if (S.boardKey >= list.length) S.boardKey = list.length - 1;
     }
     const fbtn = (f, label) => `<button class="${S.boardFilter === f ? 'on' : ''}" data-act="board-filter" data-filter="${f}">${label}</button>`;
-    inner = `<h3>📋 订单看板 <span class="bt">${S.boardLive ? '📡 即时推送' : '每 8 秒自动更新'}・多单同时显示</span></h3>
-      <div class="bhead">${b ? `<span class="badge">今日 ${b.count} 笔</span><span class="badge veg">⏳ 待处理 ${b.pending}</span><span class="badge">✅ 已出餐 ${b.served}</span>` : ''}
+    inner = `<h3>${t('boardT')} <span class="bt">${S.boardLive ? '📡 即时推送' : '每 8 秒自动更新'}・多单同时显示</span></h3>
+      <div class="bhead">${b ? `<span class="badge">${t('todayN')} ${b.count} ${t('nOrders')}</span><span class="badge veg">⏳ ${t('pendingN')} ${b.pending}</span><span class="badge">✅ ${t('servedN')} ${b.served}</span>` : ''}
       ${S.boardErr ? `<span class="badge">⚠️ ${esc(S.boardErr)}</span>` : ''}
       <span class="spacer"></span>
       <button class="btn ghost small bsort${S.boardSort === 'time' ? ' on' : ''}" data-act="board-sort">${S.boardSort === 'time' ? '🕐 时间顺序' : '🔀 待处理优先'}</button>
@@ -682,36 +955,38 @@ function renderModal() {
       <button class="btn ghost small" data-act="board-tv">${S.boardTV ? '📺 退出 TV' : '📺 TV 模式'}</button>
       <button class="btn ghost small" data-act="board-fullscreen">⛶ 全屏</button>
       <button class="btn ghost small" data-act="board-refresh">🔄 立即更新</button></div>
-      <div class="bhead"><span class="bfilter">${fbtn('all', '全部')}${fbtn('pending', '⏳ 待处理')}${fbtn('served', '✅ 已出餐')}</span><span class="bt">显示 ${shown} 笔${S.boardSort === 'time' ? '・按建立时间排序' : '・待处理优先'}</span>
+      <div class="bhead"><span class="bfilter">${fbtn('all', t('allF'))}${fbtn('pending', t('pendF'))}${fbtn('served', t('servedF'))}</span><span class="bt">${t('showing')} ${shown} ${t('nOrders')}${S.boardSort === 'time' ? '・按建立时间排序' : '・待处理优先'}</span>
       <span class="spacer"></span>
+      ${S.admin && !S.boardTV ? `<span class="bt">${t('keyHint')}</span>` : ''}
       ${S.admin && b ? `<button class="btn small" data-act="serve-sel" ${S.boardSel.length ? '' : 'disabled'}>✅ 出餐选取${S.boardSel.length ? ' (' + S.boardSel.length + ')' : ''}</button>
       <button class="btn ghost small" data-act="serve-all" ${b.pending ? '' : 'disabled'}>⚡ 全部出餐 (${b.pending})</button>` : ''}</div>
-      ${b ? (shown ? `<div class="bgrid">${cards}</div>` : '<div class="note">此筛选下尚无订单</div>') : '<div class="note">载入中…</div>'}
-      ${S.admin ? '' : '<div class="note">登入管理台后可标记出餐</div>'}
-      <div class="row"><button class="btn" data-act="modal-close">关闭</button></div>`;
+      ${b ? (shown ? `<div class="bgrid">${cards}</div>` : `<div class="note">${t('noOrders')}</div>`) : '<div class="note">载入中…</div>'}
+      ${S.admin ? '' : `<div class="note">${t('loginHint')}</div>`}
+      <div class="row"><button class="btn" data-act="modal-close">${t('close')}</button></div>`;
   } else if (m.type === 'lookup') {
     const L = S.lookup;
     let card = '';
     if (L && L.data) {
       const o = L.data;
-      const t = String(o.at || '').slice(11, 16);
+      const tme = String(o.at || '').slice(11, 16);
       const st = o.servedAt ? String(o.servedAt).slice(11, 16) : '';
-      card = `<div class="bcard ${o.served ? 'served' : 'pending'}" style="margin-top:10px">
-        <div class="bn"><span>${esc(o.no)}</span><span class="bt">🕐 ${esc(t)}</span></div>
-        <div class="bi">${o.items.map(i => esc(i.name) + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + ' ×' + i.qty).join('<br>')}</div>
+      card = `<div class="bcard ${o.served ? 'served' : o.preparing ? 'making' : 'pending'}" style="margin-top:10px">
+        <div class="bn"><span>${esc(o.no)}</span><span class="bt">🕐 ${esc(tme)}</span></div>
+        ${o.pick ? `<div class="bpick">🎫 ${esc(o.pick)}${o.pickup ? ` <span class="pickbadge">${t('pickupBadge')} ${esc(o.pickup)}</span>` : ''}</div>` : ''}
+        <div class="bi">${o.items.map(i => esc(dispName(i.name)) + (i.spec === 'large' ? '(' + t('big') + ')' : i.spec === 'small' ? '(' + t('small') + ')' : i.spec === 'weight' ? '(' + i.weight + unitLabel('兩') + ')' : '') + ' ×' + i.qty + (i.note ? '〔' + esc(i.note) + '〕' : '')).join('<br>')}</div>
         ${o.note ? `<div class="bnote">📝 ${esc(o.note)}</div>` : ''}
-        <div class="btime">${o.served ? `<span class="sv">✅ ${esc(st)} 出餐</span>` : `<span>⏳ 前面还有 ${o.ahead} 单待处理</span>${o.etaMin != null ? `<span>⏱ 预计约 ${o.etaMin} 分钟</span>` : ''}`}${o.table ? `<span class="btable">🪑 ${esc(o.table)}</span>` : ''}</div>
-        <div class="bf"><span class="bstatus ${o.served ? 's' : 'p'}">${o.served ? '✅ 已出餐' : '⏳ 待处理'}</span><b>$${o.total}</b></div>
+        <div class="btime">${o.served ? `<span class="sv">✅ ${esc(st)}</span>` : `<span>⏳ ${t('aheadPre')} ${o.ahead} ${t('aheadSuf')}</span>${o.etaMin != null ? `<span>⏱ ${t('etaAbout')} ${o.etaMin} ${t('minUnit')}</span>` : ''}`}${o.table ? `<span class="btable">🪑 ${esc(o.table)}</span>` : ''}</div>
+        <div class="bf"><span class="bstatus ${o.served ? 's' : o.preparing ? 'm' : 'p'}">${o.served ? '✅ ' + t('servedN') : o.preparing ? t('making') : '⏳ ' + t('pendingN')}</span><b>$${o.total}</b></div>
       </div>
-      <div class="row"><button class="btn ghost small" data-act="lookup-refresh" data-no="${esc(o.no)}">🔄 更新进度</button></div>`;
+      <div class="row"><button class="btn ghost small" data-act="lookup-refresh" data-no="${esc(o.no)}">🔄 ${t('track')}</button></div>`;
     }
-    inner = `<h3>🔎 订单进度查询</h3>
-      <label>单号（格式 YYYYMMDD-NNN，结帐收据上有）</label>
+    inner = `<h3>${t('lookup')}</h3>
+      <label>${t('orderNo')}（YYYYMMDD-NNN）</label>
       <div class="bhead"><input type="text" id="lookup-no" placeholder="例：${esc((S.today || '').replace(/-/g, ''))}-001" value="${esc(S.lookupNo || '')}" style="flex:1">
-      <button class="btn small" data-act="lookup-ok">查询</button></div>
+      <button class="btn small" data-act="lookup-ok">${t('lookup')}</button></div>
       ${L && L.err ? `<div class="note">⚠️ ${esc(L.err)}</div>` : ''}
       ${card}
-      <div class="row"><button class="btn" data-act="modal-close">关闭</button></div>`;
+      <div class="row"><button class="btn" data-act="modal-close">${t('close')}</button></div>`;
   } else if (m.type === 'voicehelp') {
     const rows = [];
     for (const it of visibleItems()) {
@@ -752,6 +1027,7 @@ async function loadMenu() {
     S.menu = m; S.items = m.items; S.vegPrice = m.vegPrice;
     S.weekend = m.weekend; S.today = m.today; S.offline = false;
     S.biz = m.biz || null;
+    S.shopInfo = m.shopInfo || null;
   } catch {
     S.offline = true;
     const d = new Date();
@@ -768,30 +1044,161 @@ function bizOpenClient() {
 }
 async function checkout() {
   if (!S.cart.length || S.checking) return;
-  if (!bizOpenClient()) { toast('🕒 目前休息中（營業時間 ' + S.biz.open + '–' + S.biz.close + '），暫停下單'); return; }
+  if (!bizOpenClient()) { toast('🕒 ' + t('closedBanner1') + S.biz.open + '–' + S.biz.close + t('closedBanner2')); return; }
   S.checking = true; render();
   try {
     const noteEl = document.getElementById('note');
     const note = noteEl ? noteEl.value : '';
     const tableEl = document.getElementById('table-no');
     const table = (tableEl ? tableEl.value : S.tableVal).trim().slice(0, 8);
-    const items = S.cart.map(l => ({ id: l.id, qty: l.qty, spec: l.spec || undefined, weight: l.weight || undefined }));
+    const pkEl = document.getElementById('pickup-at');
+    const pickup = ((pkEl ? pkEl.value : S.pickupVal) || '').trim();
+    const items = S.cart.map(l => ({ id: l.id, qty: l.qty, spec: l.spec || undefined, weight: l.weight || undefined, note: (l.note || '').trim().slice(0, 20) || undefined }));
     if (S.offline) {
-      const lines = S.cart.map(l => ({ id: l.id, name: itemById(l.id).name, spec: l.spec, qty: l.qty, weight: l.weight, lineTotal: lineTotal(l) }));
+      const lines = S.cart.map(l => ({ id: l.id, name: itemById(l.id).name, spec: l.spec, qty: l.qty, weight: l.weight, note: l.note || '', lineTotal: lineTotal(l) }));
       S.modal = { type: 'receipt', data: { lines, total: cartTotal(), offline: true, date: S.today } };
-      S.cart = []; S.noteVal = ''; render(); return;
+      S.cart = []; S.noteVal = ''; S.pickupVal = ''; render(); return;
     }
     const r = await api('/api/order', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items, note, table }),
+      body: JSON.stringify({ items, note, table, pickup: pickup || undefined }),
     });
     saveHistoryEntry(r, S.cart, table);
     S.modal = { type: 'receipt', data: r };
-    S.cart = []; S.noteVal = ''; render();
+    S.cart = []; S.noteVal = ''; S.pickupVal = '';
+    startCancelWatch(r);
+    render();
     startMyWatch();
-    toast('✅ 已结帐 ' + r.no + '　$' + r.total);
+    toast('✅ ' + r.no + '　$' + r.total + (r.pick ? '　🎫 ' + r.pick : ''));
   } catch (e) { toast('结帐失败：' + e.message); }
   finally { S.checking = false; render(); }
+}
+
+/* ══ v2.0.0 60 秒犹豫期自取消（cancelKey 仅存内存，绝不写入 localStorage）══ */
+function stopCancelWatch() {
+  if (S.cancelTimer) { clearInterval(S.cancelTimer); S.cancelTimer = null; }
+}
+function startCancelWatch(r) {
+  stopCancelWatch();
+  S.cancelInfo = null; S.cancelUntil = 0;
+  if (!r || !r.cancelKey || !r.no) return;
+  S.cancelInfo = { no: r.no, key: r.cancelKey };
+  S.cancelUntil = Date.now() + (r.cancelSec || 60) * 1000;
+  S.cancelTimer = setInterval(() => {
+    const left = Math.max(0, Math.ceil((S.cancelUntil - Date.now()) / 1000));
+    const el = typeof document !== 'undefined' ? document.getElementById('cancel-left') : null;
+    if (el) el.textContent = String(left);
+    if (left <= 0) { stopCancelWatch(); if (S.modal && S.modal.type === 'receipt') render(); }
+  }, 1000);
+}
+async function cancelMyOrder(no, key) {
+  try {
+    await api('/api/order-cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ no, key }) });
+    stopCancelWatch(); S.cancelInfo = null; S.cancelUntil = 0;
+    if (S.modal && S.modal.type === 'receipt' && S.modal.data && S.modal.data.no === no) S.modal.data.cancelled = true;
+    toast(t('cancelledOk') + ' ' + no);
+    render();
+  } catch (e) {
+    toast(e.message);
+    /* 厨房已开始 / 超过犹豫期：收起按钮，避免反复无效点击 */
+    stopCancelWatch(); S.cancelUntil = 0; render();
+  }
+}
+
+/* ══ v2.0.0 一键 MOSS 叫号（逐位读取餐码；speechSynthesis 兜底）══ */
+async function callNumber(no) {
+  try {
+    const r = await fetch('/api/order-voice?no=' + encodeURIComponent(no) + '&call=1');
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('audio')) throw new Error('fallback');
+    await playWav(await r.arrayBuffer());
+  } catch {
+    const o = ((S.board || {}).orders || []).find(x => x.no === no);
+    const code = o && o.pick ? o.pick.split('').join(' ') : no.slice(-3);
+    speakText('取餐碼 ' + code + ' 號的顧客，您的餐點好了，請至櫃檯取餐。');
+  }
+  toast('📢 ' + no);
+}
+
+/* ══ v2.0.0 厨房小票列印（80mm 热感纸风格；品项恒用中文，厨房专用）══ */
+function printTicket(no) {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const o = ((S.board || {}).orders || []).find(x => x.no === no);
+  if (!o) { toast('找不到订单 ' + no); return; }
+  let el = document.getElementById('ticket-print');
+  if (!el) { el = document.createElement('div'); el.id = 'ticket-print'; document.body.appendChild(el); }
+  const tme = String(o.at || '').slice(11, 16);
+  el.innerHTML = `<div style="text-align:center;font-weight:800;font-size:16px">🍜 ${esc(S.menu.shop)}</div>
+    <div style="text-align:center;font-size:11px">KITCHEN TICKET</div>
+    <div style="border-top:1px dashed #000;border-bottom:1px dashed #000;margin:4px 0;padding:3px 0;display:flex;justify-content:space-between"><span>${esc(o.no)}</span><span>${esc(tme)}</span></div>
+    ${o.pick ? `<div style="text-align:center;font-size:26px;font-weight:800;letter-spacing:6px">🎫 ${esc(o.pick)}</div>` : ''}
+    ${o.pickup ? `<div style="text-align:center;font-weight:700">📅 預約 ${esc(o.pickup)} 取餐</div>` : ''}
+    ${o.table ? `<div style="font-weight:700">🪑 桌號 ${esc(o.table)}</div>` : ''}
+    <div style="font-size:15px;font-weight:700;line-height:1.8">${o.items.map(i => esc(i.name) + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + ' ×' + i.qty + (i.note ? '<br><span style="font-size:12px">〔' + esc(i.note) + '〕</span>' : '')).join('<br>')}</div>
+    ${o.note ? `<div style="margin-top:4px">📝 ${esc(o.note)}</div>` : ''}
+    <div style="border-top:2px solid #000;margin-top:6px;padding-top:4px;font-weight:800;display:flex;justify-content:space-between"><span>TOTAL</span><span>$${o.total}</span></div>`;
+  window.print();
+}
+
+/* ══ v2.0.0 三态出餐：开始制作 / 取消制作 ══ */
+async function prepareAct(no, on) {
+  try {
+    await api('/api/admin/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ no, preparing: on }) });
+    toast((on ? t('startCook') : t('stopCook')) + ' ' + no);
+    await boardRefresh();
+  } catch (e) { toast('操作失败：' + e.message); }
+}
+
+/* ══ v2.0.0 备料建议 / 店家资讯 ══ */
+async function loadPrepAdvice() {
+  try {
+    S.prepAdvice = await api('/api/admin/prep-advice?date=' + encodeURIComponent(S.adminDate || S.today));
+    render();
+  } catch (e) { toast('查询失败：' + e.message); }
+}
+async function saveShopInfo() {
+  const g = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  try {
+    const r = await api('/api/admin/shop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: g('shop-phone'), address: g('shop-addr'), mapUrl: g('shop-map'), notice: g('shop-notice') }) });
+    S.shopInfo = { phone: r.phone, address: r.address, mapUrl: r.mapUrl, notice: r.notice };
+    toast('✅ ' + t('shopT'));
+    render();
+  } catch (e) { toast('保存失败：' + e.message); }
+}
+
+/* ══ v2.0.0 语言 / 无级字号（80–160%，持久化）══ */
+function applyFont() {
+  if (typeof document !== 'undefined' && document.body) document.body.style.fontSize = (16 * S.font / 100) + 'px';
+}
+function setLang(l) {
+  S.lang = LANGS.includes(l) ? l : 'tw';
+  try { localStorage.setItem('order_lang', S.lang); } catch {}
+  if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = S.lang === 'tw' ? 'zh-Hant' : S.lang === 'cn' ? 'zh-Hans' : S.lang;
+  render();
+}
+function setFont(v) {
+  S.font = Math.min(160, Math.max(80, Math.round(v / 10) * 10 || 100));
+  try { localStorage.setItem('order_font', String(S.font)); } catch {}
+  applyFont();
+  const el = typeof document !== 'undefined' ? document.getElementById('font-val') : null;
+  if (el) el.textContent = S.font + '%';
+}
+
+/* ══ v2.0.0 看板键盘快捷键：↑↓ 选单 / Enter 出餐(撤销) / P 列印小票 ══ */
+function boardKeyNav(key) {
+  if (!S.admin || S.boardTV || !S.boardList.length) return false;
+  if (key === 'ArrowDown' || key === 'ArrowUp') {
+    if (S.boardKey < 0) S.boardKey = 0;
+    else S.boardKey = (S.boardKey + (key === 'ArrowDown' ? 1 : -1) + S.boardList.length) % S.boardList.length;
+    render();
+    return true;
+  }
+  const no = S.boardList[S.boardKey];
+  if (!no) return false;
+  const o = ((S.board || {}).orders || []).find(x => x.no === no);
+  if (!o) return false;
+  if (key === 'Enter') { onAct('serve', { no, served: o.served ? '0' : '1' }); return true; }
+  if (key === 'p' || key === 'P') { printTicket(no); return true; }
+  return false;
 }
 async function adminRefresh(date) {
   const d = date || S.adminDate || S.today;
@@ -1030,6 +1437,7 @@ async function boardRefresh() {
 function openBoard() {
   stopBoard();
   S.modal = { type: 'board' }; S.boardSeen = null; S.boardFresh = []; S.boardFilter = 'all'; S.boardSel = [];
+  S.boardKey = -1; S.boardList = [];
   try { S.boardSound = localStorage.getItem('order_board_sound') !== '0'; } catch {}
   try { S.boardSort = localStorage.getItem('order_board_sort') === 'time' ? 'time' : 'status'; } catch {}
   try { S.boardFont = Math.min(2, Math.max(0, parseInt(localStorage.getItem('order_board_font'), 10) || 0)); } catch {}
@@ -1319,14 +1727,14 @@ async function onAct(act, ds) {
   else if (act === 'add') {
     const it = itemById(ds.id);
     if (it.mode === 'weight') { S.modal = { type: 'weight', id: ds.id }; render(); }
-    else { addToCart(ds.id, ds.spec, 1); render(); toast('已加入 ' + it.name); }
+    else { addToCart(ds.id, ds.spec, 1); render(); toast(t('added') + ' ' + itemName(it)); }
   }
   else if (act === 'inc') { S.cart[+ds.i].qty = Math.min(99, S.cart[+ds.i].qty + 1); render(); }
   else if (act === 'dec') { const l = S.cart[+ds.i]; l.qty--; if (l.qty < 1) S.cart.splice(+ds.i, 1); render(); }
   else if (act === 'del') { S.cart.splice(+ds.i, 1); render(); }
   else if (act === 'clear') { S.cart = []; render(); }
   else if (act === 'checkout') { await checkout(); }
-  else if (act === 'modal-close') { stopBoard(); S.modal = null; render(); }
+  else if (act === 'modal-close') { stopBoard(); stopCancelWatch(); S.modal = null; render(); }
   else if (act === 'mask') { /* 点遮罩不关闭，防误触 */ }
   else if (act === 'weight-ok') {
     const el = document.getElementById('weight-in');
@@ -1334,7 +1742,12 @@ async function onAct(act, ds) {
     if (!(w >= 0.1 && w <= 100)) { toast('重量须 0.1 ~ 100 兩'); return; }
     S.modal = null; addToCart(ds.id, null, 1, w); render();
   }
-  else if (act === 'print') { if (typeof window !== 'undefined') window.print(); }
+  else if (act === 'print') {
+    /* 清空厨房小票容器，避免旧小票随收据一起印出 */
+    const tk = typeof document !== 'undefined' ? document.getElementById('ticket-print') : null;
+    if (tk) tk.innerHTML = '';
+    if (typeof window !== 'undefined') window.print();
+  }
   else if (act === 'mic') { toggleMic(); }
   else if (act === 'voice-send') {
     const el = document.getElementById('voice-text');
@@ -1430,6 +1843,13 @@ async function onAct(act, ds) {
       render();
     } catch (e) { toast('設定失敗：' + e.message); }
   }
+  /* ── v2.0.0 自取消 / 三态 / 叫号 / 小票 / 备料 / 店家 ── */
+  else if (act === 'order-cancel') { await cancelMyOrder(ds.no, ds.key); }
+  else if (act === 'prepare') { await prepareAct(ds.no, ds.on === '1'); }
+  else if (act === 'call-no') { await callNumber(ds.no); }
+  else if (act === 'ticket-print') { printTicket(ds.no); }
+  else if (act === 'prep-load') { await loadPrepAdvice(); }
+  else if (act === 'shop-save') { await saveShopInfo(); }
   else if (act === 'serve') {
     try {
       await api('/api/admin/serve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ no: ds.no, served: ds.served === '1' }) });
@@ -1556,6 +1976,36 @@ if (app) {
       S.tableVal = e.target.value;
       try { localStorage.setItem('order_table', S.tableVal); } catch {}
     }
+    /* v2.0.0 单品备注 / 预约取餐：只记状态不重绘，避免输入失焦 */
+    if (e.target && /^lnote-\d+$/.test(e.target.id || '')) {
+      const i = +e.target.id.slice(6);
+      if (S.cart[i]) S.cart[i].note = e.target.value.slice(0, 20);
+      saveCart();
+    }
+    if (e.target && e.target.id === 'pickup-at') S.pickupVal = e.target.value;
+    /* v2.0.0 无级字号：即时套用，不重绘 */
+    if (e.target && e.target.id === 'font-range') setFont(parseInt(e.target.value, 10));
+    /* v2.0.0 菜单搜索：重绘后还原焦点与游标 */
+    if (e.target && e.target.id === 'menu-q') {
+      S.menuQ = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const el = document.getElementById('menu-q');
+      if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch {} }
+    }
+  });
+  /* v2.0.0 语言切换（select 用 change 事件） */
+  app.addEventListener('change', e => {
+    if (e.target && e.target.id === 'lang-sel') setLang(e.target.value);
+  });
+}
+/* v2.0.0 看板键盘快捷键：↑↓ 选单 / Enter 出餐 / P 列印（输入框聚焦时不拦截） */
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('keydown', e => {
+    if (!S.modal || S.modal.type !== 'board') return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (boardKeyNav(e.key)) e.preventDefault();
   });
 }
 
@@ -1567,6 +2017,15 @@ async function init() {
     S.readback = localStorage.getItem('order_readback') !== '0';
     S.micCont = localStorage.getItem('order_mic_cont') === '1';
   } catch {}
+  /* v2.0.0 语言 / 字号持久化还原 */
+  try {
+    const l = localStorage.getItem('order_lang');
+    if (LANGS.includes(l)) S.lang = l;
+    const f = parseInt(localStorage.getItem('order_font'), 10);
+    if (f >= 80 && f <= 160) S.font = f;
+  } catch {}
+  if (typeof document !== 'undefined' && document.documentElement) document.documentElement.lang = S.lang === 'tw' ? 'zh-Hant' : S.lang === 'cn' ? 'zh-Hans' : S.lang;
+  applyFont();
   await loadMenu();
   restoreCart();
   render();
