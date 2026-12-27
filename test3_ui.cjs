@@ -18,7 +18,7 @@ function makeEnv(fetchImpl, opts = {}) {
   const els = {};
   const appEl = { innerHTML: '', addEventListener(ev, fn) { handlers[ev] = fn; } };
   const toastEl = { textContent: '', classList: { add() {}, remove() {} } };
-  const state = { printed: 0, opened: [], chimes: 0, fullscreen: 0, es: [], confirms: 0 };
+  const state = { printed: 0, opened: [], chimes: 0, fullscreen: 0, es: [], confirms: 0, spoken: [], notifs: [], audio: 0, wake: 0, recs: [] };
   const store = opts.store || {};
   const localStorage = {
     getItem(k) { return k in store ? store[k] : null; },
@@ -62,12 +62,41 @@ function makeEnv(fetchImpl, opts = {}) {
     fetch: fetchImpl || (async () => { throw new Error('offline'); }),
     setTimeout, clearTimeout, setInterval, clearInterval,
   };
+  /* v1.8.0 可选浏览器 API 桩 */
+  if (opts.speech) {
+    sandbox.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; this.lang = ''; } };
+    sandbox.speechSynthesis = { speak(u) { state.spoken.push(u.text); } };
+  }
+  if (opts.notify) {
+    sandbox.Notification = class { constructor(t, o) { state.notifs.push({ t, o }); } };
+    sandbox.Notification.permission = 'granted';
+    sandbox.Notification.requestPermission = async () => 'granted';
+  }
+  if (opts.wake) {
+    sandbox.navigator = { wakeLock: { request: async () => { state.wake++; return { addEventListener() {}, release: async () => { state.wake--; } }; } } };
+  }
+  if (opts.audio) {
+    sandbox.Blob = class { constructor(parts, o) { this.parts = parts; this.type = o && o.type; } };
+    sandbox.URL = { createObjectURL: () => 'blob:stub', revokeObjectURL() {} };
+    sandbox.Audio = class { constructor(u) { this.url = u; state.audio++; } play() { setTimeout(() => this.onended && this.onended(), 0); return Promise.resolve(); } };
+  }
+  /* v1.9.0 语音识别桩：start 计数 / stop 触发 onend（与浏览器一致） */
+  if (opts.rec) {
+    window.SpeechRecognition = class {
+      constructor() { this.continuous = false; this.interimResults = false; this.lang = ''; this.started = 0; state.recs.push(this); }
+      start() { this.started++; }
+      stop() { if (this.onend) this.onend(); }
+    };
+  }
   vm.createContext(sandbox);
   vm.runInContext(script + `
 ;globalThis.__x = { S, MENU_DATA, parseVoice, cnNum, toTrad, addToCart, lineTotal, cartTotal, cartCount,
   render, onAct, applyVoice, checkout, loadMenu, itemById, visibleItems, specLabel, init,
   openBoard, boardRefresh, stopBoard, toggleTheme, restoreCart, trendSvg, adminRefresh, toggleBoardSound, toggleFullscreen, toggleBoardSort, setBoardFilter,
-  toggleBoardFont, toggleBoardSel, serveBatch, openLookup, lookupRefresh, applyBoard, startBoardStream, stopBoardStream, toggleNoteChip, NOTE_CHIPS, hourlySvg };`, sandbox);
+  toggleBoardFont, toggleBoardSel, serveBatch, openLookup, lookupRefresh, applyBoard, startBoardStream, stopBoardStream, toggleNoteChip, NOTE_CHIPS, hourlySvg,
+  qrMatrix, qrSvg, orderUrl, loadHistory, saveHistoryEntry, reorder, myPendingNos, checkPickup, startMyWatch, stopMyWatch, togglePickupNotify,
+  toggleBoardVoice, toggleWakeLock, toggleBoardTV, announceOrder,
+  toggleReadback, toggleMicCont, bizOpenClient, itemTrendSvg };`, sandbox);
   return { x: sandbox.__x, appEl, toastEl, els, handlers, state, store, docEl };
 }
 const tick = () => new Promise(r => setTimeout(r, 10));
@@ -341,6 +370,7 @@ function menuResponse() {
       if (url.startsWith('/api/admin/orders')) return j({ date: '2026-12-27', orders: [] });
       if (url.startsWith('/api/admin/veg-history')) return j({ items: [{ date: '2026-12-27', price: 75 }] });
       if (url.startsWith('/api/admin/trend')) return j({ date: '2026-12-27', days: [{ date: '2026-12-27', orders: 1, revenue: 430 }] });
+      if (url.startsWith('/api/admin/monthly')) return j({ month: '2026-12', days: [], orders: 1, revenue: 430, avgServeMin: null, prev: { month: '2026-11', orders: 0, revenue: 0 }, mom: { orders: null, revenue: null } });
       if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
       if (url.startsWith('/api/admin/menu/')) return j({ ok: true, id: 'x01' });
       if (url === '/api/admin/audit') return j({ items: [] });
@@ -547,6 +577,7 @@ function menuResponse() {
       if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
       if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
       if (url.startsWith('/api/admin/trend')) return j({ days: [{ date: '2026-12-26', orders: 2, revenue: 300 }] });
+      if (url.startsWith('/api/admin/monthly')) return j({ month: '2026-12', days: [], orders: 2, revenue: 300, avgServeMin: 6.5, prev: { month: '2026-11', orders: 0, revenue: 0 }, mom: { orders: null, revenue: null } });
       if (url.startsWith('/api/admin/menu')) return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
       if (url === '/api/admin/audit') return j({ items: [] });
       return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
@@ -596,6 +627,7 @@ function menuResponse() {
       if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
       if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
       if (url.startsWith('/api/admin/trend')) return j({ days: [] });
+      if (url.startsWith('/api/admin/monthly')) return j({ month: '2026-12', days: [], orders: 0, revenue: 0, avgServeMin: null, prev: { month: '2026-11', orders: 0, revenue: 0 }, mom: { orders: null, revenue: null } });
       if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: menuItems.map(i => ({ ...i })) });
       if (url.startsWith('/api/admin/menu/')) return j({ ok: true, id: 'x01' });
       if (url === '/api/admin/audit') return j({ items: [] });
@@ -933,6 +965,7 @@ function menuResponse() {
       if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
       if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
       if (url.startsWith('/api/admin/trend')) return j({ days: [] });
+      if (url.startsWith('/api/admin/monthly')) return j({ month: '2026-12', days: [], orders: 0, revenue: 0, avgServeMin: null, prev: { month: '2026-11', orders: 0, revenue: 0 }, mom: { orders: null, revenue: null } });
       if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
       if (url === '/api/admin/audit') return j({ items: auditItems });
       if (url === '/api/admin/password') return j({ ok: true });
@@ -966,6 +999,378 @@ function menuResponse() {
     await env.x.adminRefresh();
     ok(env.x.S.mustChange === false, 'adminRefresh 同步 mustChange');
     ok(calls.some(c => c.url === '/api/admin/audit'), '审计纳入管理台并行刷新');
+  }
+
+  /* ── v1.8.0：收据 QR 码（零依赖编码 + jsQR 解码回读）── */
+  {
+    const { x } = makeEnv();
+    await tick();
+    const jctx = { self: {}, window: {} };
+    vm.createContext(jctx);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'tools', 'jsqr.js'), 'utf8'), jctx);
+    const jsQR = jctx.self.jsQR;
+    const decode = m => {
+      const n = m.length, q = 4, scale = 4, W = (n + q * 2) * scale;
+      const data = new Uint8ClampedArray(W * W * 4).fill(255);
+      for (let y = 0; y < n; y++) for (let xx = 0; xx < n; xx++) {
+        if (!m[y][xx]) continue;
+        for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) {
+          const px = ((y + q) * scale + dy) * W + (xx + q) * scale + dx;
+          data[px * 4] = data[px * 4 + 1] = data[px * 4 + 2] = 0;
+        }
+      }
+      return jsQR(data, W, W);
+    };
+    const url = x.orderUrl('20261227-001');
+    ok(url === 'https://order.zzurvanaes.info/?no=20261227-001', 'orderUrl 公网 origin');
+    const m = x.qrMatrix(url);
+    ok(m && m.length === 29, '订单 URL v3 矩阵');
+    const d = decode(m);
+    ok(d && d.data === url, 'jsQR 解码回读一致');
+    ok(x.qrMatrix('E'.repeat(107)) === null, '超容量回传 null');
+    const cjkUrl = url + '&桌=A3';
+    const dc = decode(x.qrMatrix(cjkUrl));
+    ok(dc && dc.data === cjkUrl, 'UTF-8 CJK 解码');
+    const svg = x.qrSvg(url, 96);
+    ok(svg.includes('<svg') && svg.includes('width="96"') && svg.includes('viewBox="0 0 37 37"'), 'qrSvg 形状');
+  }
+
+  /* ── v1.8.0：桌号 / 再来一单 / 取餐通知 / 售罄 UI / 收据 ETA+QR ── */
+  {
+    let frontItems = MENU.ITEMS.map(i => ({ ...i }));
+    const boardData = { date: '2026-12-27', count: 1, pending: 1, served: 0, orders: [
+      { no: '20261227-001', at: '2026-12-27T02:00:00.000Z', total: 300, note: '', table: 'A3', served: false, servedAt: '', items: [{ name: '牛肉麵', spec: 'large', qty: 2 }] },
+    ] };
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return { ok: true, status: 200, json: async () => ({ shop: MENU.SHOP, version: 1, categories: MENU.CATEGORIES, items: frontItems, today: '2026-12-27', weekday: 0, weekend: true, vegPrice: 60 }) };
+      if (url === '/api/order') {
+        const b = JSON.parse(opts.body);
+        return j({ ok: true, id: 1, no: '20261227-001', total: 300, date: '2026-12-27', table: b.table || '', ahead: 1, etaMin: 8, lines: [{ name: '牛肉麵', spec: 'large', qty: 2, lineTotal: 300 }] });
+      }
+      if (url === '/api/board') return j(JSON.parse(JSON.stringify(boardData)));
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl, { notify: true });
+    await tick(); await tick();
+    /* 桌号输入 + 持久化 */
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('id="table-no"'), '桌号输入框渲染');
+    env.handlers.input({ target: { id: 'table-no', value: 'A3' } });
+    ok(env.x.S.tableVal === 'A3' && env.store.order_table === 'A3', '桌号同步+持久化');
+    /* 结帐：桌号送出 + 收据 QR/ETA */
+    env.x.addToCart('n02', 'large', 2);
+    env.els['note'] = { value: '' };
+    env.els['table-no'] = { value: 'A3' };
+    await env.x.checkout();
+    const oc = calls.find(c => c.url === '/api/order');
+    ok(oc && oc.body.table === 'A3', '结帐送出桌号');
+    ok(env.x.S.modal.type === 'receipt' && env.x.S.modal.data.table === 'A3', '收据含桌号');
+    env.x.render();
+    let h = env.appEl.innerHTML;
+    ok(h.includes('桌號 A3') && h.includes('预计等待约 8 分钟') && h.includes('前面 1 单'), '收据桌号+ETA');
+    ok(h.includes('rqrwrap') && h.includes('掃碼查訂單進度') && h.includes('<svg'), '收据 QR 渲染');
+    ok(h.includes('data-act="pickup-notify"'), '取餐通知按钮');
+    /* 历史自动记录 + 自动订阅 */
+    const hist = env.x.loadHistory();
+    ok(hist.length === 1 && hist[0].no === '20261227-001' && hist[0].table === 'A3' && hist[0].lines[0].id === 'n02', '历史纪录写入');
+    ok(env.state.es.length === 1 && env.x.S.myES, '自动订阅自己的单 SSE');
+    /* 取餐通知：出餐推送 → 横幅+响铃+浏览器通知 */
+    env.store.order_pickup_notify = '1';
+    boardData.orders[0].served = true; boardData.orders[0].servedAt = '2026-12-27T02:10:00.000Z';
+    boardData.pending = 0; boardData.served = 1;
+    env.state.es[0].emit(JSON.parse(JSON.stringify(boardData)));
+    ok(env.x.S.pickup === '20261227-001' && env.appEl.innerHTML.includes('已出餐，请至柜台取餐'), '取餐横幅');
+    ok(env.state.chimes >= 1 && env.state.notifs.length === 1, '取餐响铃+浏览器通知');
+    env.state.es[0].emit(JSON.parse(JSON.stringify(boardData)));
+    ok(env.state.notifs.length === 1, '同单不重复通知');
+    env.x.onAct('pickup-close', {});
+    ok(env.x.S.pickup === null && !env.appEl.innerHTML.includes('已出餐，请至柜台取餐'), '横幅可关闭');
+    /* 通知开关 */
+    await env.x.onAct('pickup-notify', {});
+    ok(env.store.order_pickup_notify === '0', '通知开关关');
+    await env.x.onAct('pickup-notify', {});
+    ok(env.store.order_pickup_notify === '1', '通知开关开（granted）');
+    /* 再来一单 */
+    env.x.onAct('history-open', {});
+    ok(env.x.S.modal.type === 'history' && env.appEl.innerHTML.includes('20261227-001') && env.appEl.innerHTML.includes('data-act="reorder"'), '历史弹窗');
+    env.x.onAct('reorder', { no: '20261227-001' });
+    ok(env.x.S.cart.length === 1 && env.x.cartTotal() === 300 && env.x.S.modal === null, '再来一单重加购物车');
+    env.x.onAct('reorder', { no: '20990101-001' });
+    ok(env.toastEl.textContent.includes('找不到'), '未知单再来一单提示');
+    /* 售罄：前台灰显+拒点+再来一单跳过 */
+    frontItems = frontItems.map(i => i.id === 'c03' ? { ...i, soldOut: true } : i);
+    await env.x.loadMenu();
+    env.x.S.tab = 'side';
+    env.x.render();
+    ok(env.appEl.innerHTML.includes(' soldout"') && env.appEl.innerHTML.includes('今日售完'), '售罄卡灰显+徽章');
+    ok(env.x.addToCart('c03', null, 1) === false && env.toastEl.textContent.includes('售完'), '售罄品项拒点');
+    env.x.saveHistoryEntry({ no: '20261227-002', date: '2026-12-27', total: 100 }, [{ id: 'c03', spec: '', qty: 1, weight: 0 }, { id: 'n02', spec: 'large', qty: 1, weight: 0 }], '');
+    env.x.S.cart = [];
+    env.x.reorder('20261227-002');
+    ok(env.x.S.cart.length === 1 && env.x.S.cart[0].id === 'n02' && env.toastEl.textContent.includes('已跳过'), '再来一单跳过售罄');
+    /* 离线收据无 QR */
+    env.x.S.modal = { type: 'receipt', data: { offline: true, date: '2026-12-27', total: 150, lines: [{ name: '牛肉麵', spec: 'large', qty: 1, lineTotal: 150 }] } };
+    env.x.render();
+    ok(!env.appEl.innerHTML.includes('rqrwrap'), '离线收据无 QR');
+    /* 桌号跨会话 */
+    const env2 = makeEnv(fetchImpl, { store: env.store });
+    await tick(); await tick();
+    ok(env2.x.S.tableVal === 'A3', '桌号跨会话恢复');
+    env2.x.stopMyWatch();
+    env.x.stopMyWatch();
+    env.x.onAct('modal-close', {});
+  }
+
+  /* ── v1.8.0：厨房语音播报 / 屏幕常亮 / TV 轮播 ── */
+  {
+    const boardData = { date: '2026-12-27', count: 2, pending: 2, served: 0, orders: [
+      { no: '20261227-001', at: '2026-12-27T02:00:00.000Z', total: 150, note: '', table: 'A3', served: false, servedAt: '', items: [{ name: '牛肉麵', spec: 'large', qty: 1 }] },
+      { no: '20261227-002', at: '2026-12-27T02:05:00.000Z', total: 60, note: '', table: '', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] },
+    ] };
+    let voiceMode = 'wav';
+    const calls = [];
+    const fetchImpl = async url => {
+      calls.push(url);
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/board') return j(JSON.parse(JSON.stringify(boardData)));
+      if (url.startsWith('/api/order-voice')) {
+        if (voiceMode === 'wav') return { ok: true, status: 200, headers: { get: () => 'audio/wav' }, arrayBuffer: async () => new ArrayBuffer(8) };
+        return { ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({ error: 'tts_unavailable' }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl, { speech: true, audio: true, wake: true });
+    await tick(); await tick();
+    env.x.openBoard();
+    await tick(); await tick();
+    let h = env.appEl.innerHTML;
+    ok(h.includes('data-act="board-voice"') && h.includes('data-act="board-wake"') && h.includes('data-act="board-tv"'), '播报/常亮/TV 按钮');
+    ok(h.includes('🔊 播报开'), '播报默认开');
+    ok(h.includes('🪑 A3'), '看板桌号显示');
+    ok(env.state.audio === 0 && env.state.spoken.length === 0, '首次开启不播报');
+    /* 新单 → MOSS wav 播报 */
+    boardData.orders.push({ no: '20261227-003', at: '2026-12-27T02:10:00.000Z', total: 15, note: '', table: '', served: false, servedAt: '', items: [{ name: '滷蛋', spec: '', qty: 1 }] });
+    boardData.count = 3; boardData.pending = 3;
+    await env.x.boardRefresh();
+    await tick(); await tick();
+    ok(calls.some(u => u.startsWith('/api/order-voice?no=20261227-003')), '新单触发语音请求');
+    ok(env.state.audio === 1 && env.state.spoken.length === 0, 'MOSS wav 播放（不走兜底）');
+    /* MOSS 故障 → speechSynthesis 兜底 */
+    voiceMode = 'fail';
+    boardData.orders.push({ no: '20261227-004', at: '2026-12-27T02:12:00.000Z', total: 60, note: '', table: 'B2', served: false, servedAt: '', items: [{ name: '燙青菜', spec: '', qty: 1 }] });
+    boardData.count = 4; boardData.pending = 4;
+    await env.x.boardRefresh();
+    await tick(); await tick();
+    ok(env.state.spoken.length === 1 && env.state.spoken[0].includes('新訂單 004 號') && env.state.spoken[0].includes('桌號 B2'), '兜底语音读回含桌号');
+    /* 静音 */
+    env.x.onAct('board-voice', {});
+    ok(env.x.S.boardVoice === false && env.store.order_board_voice === '0' && env.appEl.innerHTML.includes('🔇 播报关'), '播报开关关持久化');
+    boardData.orders.push({ no: '20261227-005', at: '2026-12-27T02:15:00.000Z', total: 15, note: '', table: '', served: false, servedAt: '', items: [{ name: '滷蛋', spec: '', qty: 1 }] });
+    boardData.count = 5; boardData.pending = 5;
+    await env.x.boardRefresh();
+    await tick();
+    ok(env.state.spoken.length === 1 && env.state.audio === 1, '静音后不播报');
+    /* 屏幕常亮 */
+    await env.x.onAct('board-wake', {});
+    ok(env.x.S.wakeOn === true && env.state.wake === 1, '常亮请求');
+    await env.x.onAct('board-wake', {});
+    ok(env.x.S.wakeOn === false && env.state.wake === 0, '常亮释放');
+    /* TV 模式 */
+    env.x.S.admin = true;
+    env.x.onAct('board-tv', {});
+    ok(env.x.S.boardTV === true && env.x.S.boardFilter === 'pending' && env.x.S.boardFont === 2 && env.x.S.tvTimer != null, 'TV 模式状态');
+    ok(env.state.fullscreen === 1, 'TV 自动全屏');
+    h = env.appEl.innerHTML;
+    ok(h.includes(' btv"') && h.includes('tvfocus') && !h.includes('data-act="serve"') && !h.includes('bchk'), 'TV 大字聚焦+隐藏出餐控制');
+    env.x.S.tvIdx = 1; env.x.render();
+    const cards = env.appEl.innerHTML.split('bcard ');
+    ok(cards[2] && cards[2].includes('tvfocus') && !cards[1].includes('tvfocus'), '轮播聚焦下一单');
+    env.x.onAct('board-tv', {});
+    ok(env.x.S.boardTV === false && env.x.S.tvTimer === null, '退出 TV 停轮播');
+    env.x.onAct('modal-close', {});
+    ok(env.x.S.tvTimer === null && env.x.S.boardTimer === null, '关闭清理');
+  }
+
+  /* ── v1.9.0：语音回读确认 / 连续聆听 ── */
+  {
+    const menuFetch = async url => url === '/api/menu' ? menuResponse() : { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    const env = makeEnv(menuFetch, { speech: true, rec: true });
+    await tick(); await tick();
+    ok(env.x.S.readback === true && env.x.S.micCont === false, '回读默认开/连续默认关');
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('data-act="readback-toggle"') && env.appEl.innerHTML.includes('🔊 回读开'), '回读按钮渲染');
+    ok(env.appEl.innerHTML.includes('data-act="mic-cont"') && env.appEl.innerHTML.includes('🎤 单句模式'), '连续聆听按钮渲染');
+    env.x.applyVoice('牛大兩碗');
+    ok(env.state.spoken.length === 1 && env.state.spoken[0].includes('已加入 1 項'), '语音回读加入结果');
+    env.x.onAct('readback-toggle', {});
+    ok(env.x.S.readback === false && env.store.order_readback === '0' && env.appEl.innerHTML.includes('🔇 回读关'), '回读关持久化');
+    env.x.applyVoice('牛小一碗');
+    ok(env.state.spoken.length === 1, '关闭后不回读');
+    env.x.onAct('readback-toggle', {});
+    ok(env.x.S.readback === true && env.store.order_readback === '1', '回读重开');
+    /* 连续聆听模式 */
+    env.x.onAct('mic-cont', {});
+    ok(env.x.S.micCont === true && env.store.order_mic_cont === '1' && env.appEl.innerHTML.includes('🎙 连续聆听'), '连续模式开关持久化');
+    env.x.onAct('mic', {});
+    const rec = env.state.recs[0];
+    ok(rec && rec.continuous === true && rec.started === 1 && env.x.S.recOn === true, '连续模式启动 recognition.continuous');
+    /* results 累积只读新增（resultIndex），不重复入 cart */
+    const r0 = { isFinal: true, 0: { transcript: '牛大一碗' } };
+    rec.onresult({ resultIndex: 0, results: [r0] });
+    ok(env.x.cartCount() === 4, '第一句入 cart（3+1）');
+    const r1 = { isFinal: true, 0: { transcript: '花干一個' } };
+    rec.onresult({ resultIndex: 1, results: [r0, r1] });
+    ok(env.x.cartCount() === 5 && env.x.S.cart.length === 3, '累积 results 只计新增不重复');
+    ok(env.x.S.voiceHint.includes('连续聆听'), '连续模式提示持续聆听');
+    /* 浏览器自动断句 → 自动重开 */
+    rec.onend();
+    ok(rec.started === 2 && env.x.S.recOn === true, '连续模式 onend 自动重开');
+    env.x.onAct('mic', {});
+    ok(env.x.S.recOn === false && rec.started === 2, '按 ⏹ 停止不再重开');
+    /* 单句模式：onend 即停 */
+    env.x.onAct('mic-cont', {});
+    env.x.onAct('mic', {});
+    const rec2 = env.state.recs[1];
+    ok(rec2.continuous === false, '单句模式 continuous=false');
+    rec2.onend();
+    ok(env.x.S.recOn === false && rec2.started === 1, '单句 onend 不重开');
+    /* 跨会话持久化 */
+    const env2 = makeEnv(menuFetch, { speech: true, store: { order_readback: '0', order_mic_cont: '1' } });
+    await tick(); await tick();
+    ok(env2.x.S.readback === false && env2.x.S.micCont === true, '回读/连续偏好跨会话恢复');
+  }
+
+  /* ── v1.9.0：营业时间横幅 / 客户端拦截 / biz-save ── */
+  {
+    const biz = { enabled: true, open: '11:00', close: '20:00', openNow: false };
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return { ok: true, status: 200, json: async () => ({ shop: MENU.SHOP, version: 1, categories: MENU.CATEGORIES, items: MENU.ITEMS, today: '2026-12-27', weekday: 0, weekend: true, vegPrice: 60, biz: { ...biz } }) };
+      if (url === '/api/order') return j({ ok: true, id: 1, no: '20261227-001', total: 15, date: '2026-12-27', lines: [] });
+      if (url === '/api/admin/biz') return j({ ok: true, enabled: true, open: '09:00', close: '21:00', openNow: true });
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    ok(env.x.S.biz && env.x.S.biz.openNow === false, 'menu biz 载入');
+    ok(env.appEl.innerHTML.includes('closedbanner') && env.appEl.innerHTML.includes('目前休息中') && env.appEl.innerHTML.includes('11:00–20:00'), '休息中横幅');
+    env.x.addToCart('c03', null, 1);
+    env.x.render();
+    ok(env.appEl.innerHTML.includes('🕒 休息中') && /data-act="checkout"[^>]*disabled/.test(env.appEl.innerHTML), '休息中结帐钮禁用');
+    await env.x.checkout();
+    ok(!calls.some(c => c.url === '/api/order') && env.toastEl.textContent.includes('休息中') && env.x.S.cart.length === 1, '客户端拦截不出网购物车保留');
+    /* 到点开放（模拟 bizTick 翻转；窗口按当前时刻构造保证客户端预判一致） */
+    const dn = new Date();
+    const pad2 = n => String(n).padStart(2, '0');
+    const hmNow = pad2(dn.getHours()) + ':' + pad2(dn.getMinutes());
+    const dn2 = new Date(dn.getTime() + 60000);
+    const hmNext = pad2(dn2.getHours()) + ':' + pad2(dn2.getMinutes());
+    env.x.S.biz = { enabled: true, open: hmNow, close: hmNext, openNow: true };
+    env.x.render();
+    ok(!env.appEl.innerHTML.includes('closedbanner') && !/data-act="checkout"[^>]*disabled/.test(env.appEl.innerHTML), '开放后横幅消失可结帐');
+    await env.x.checkout();
+    ok(calls.some(c => c.url === '/api/order'), '开放后正常下单');
+    /* bizOpenClient 纯函数（窗口按当前时刻构造） */
+    ok(env.x.bizOpenClient() === true, '开放状态预判 true');
+    env.x.S.biz = { enabled: false, open: '11:00', close: '20:00', openNow: true };
+    ok(env.x.bizOpenClient() === true, '未启用恒 true');
+    const closedWin = hmNow < '12:00' ? ['23:00', '23:30'] : ['00:00', '00:30'];
+    env.x.S.biz = { enabled: true, open: closedWin[0], close: closedWin[1], openNow: false };
+    ok(env.x.bizOpenClient() === false, '窗口外预判 false');
+    env.x.S.biz = null;
+    ok(env.x.bizOpenClient() === true, '离线无 biz 不拦截');
+    /* biz-save */
+    env.x.S.admin = true; env.x.S.modal = { type: 'admin' }; env.x.render();
+    ok(env.appEl.innerHTML.includes('營業時間') && env.appEl.innerHTML.includes('data-act="biz-save"'), '营业时间设置区渲染');
+    env.els['biz-on'] = { checked: true };
+    env.els['biz-open'] = { value: '09:00' };
+    env.els['biz-close'] = { value: '21:00' };
+    await env.x.onAct('biz-save', {});
+    const bc = calls.find(c => c.url === '/api/admin/biz');
+    ok(bc && bc.body.enabled === true && bc.body.open === '09:00' && bc.body.close === '21:00', 'biz-save 请求体');
+    ok(env.x.S.biz.open === '09:00' && env.x.S.biz.openNow === true && env.toastEl.textContent.includes('09:00–21:00'), 'biz-save 状态+toast');
+  }
+
+  /* ── v1.9.0：管理台月报 / 品项趋势 / 订单搜索 ── */
+  {
+    const trendDays = Array.from({ length: 30 }, (_, i) => ({ date: '2026-12-' + String(i + 1).padStart(2, '0'), units: i === 29 ? 5 : 1, liang: 0, amount: (i === 29 ? 5 : 1) * 150 }));
+    const searchItems = [
+      { id: 9, no: '20261227-009', date: '2026-12-27', total: 300, status: 'done', note: '搜索乙', items: [{ name: '牛肉麵', spec: 'large', qty: 2 }] },
+      { id: 8, no: '20261227-008', date: '2026-12-27', total: 15, status: 'void', note: '', items: [{ name: '花干', spec: '', qty: 1 }] },
+    ];
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push(url);
+      const j = o => ({ ok: true, status: 200, json: async () => o });
+      if (url === '/api/menu') return menuResponse();
+      if (url === '/api/admin/login') return j({ ok: true });
+      if (url.startsWith('/api/admin/stats')) return j({ date: '2026-12-27', orders: 3, revenue: 600, servedCount: 0, avgServeMin: null, items: [] });
+      if (url.startsWith('/api/admin/orders')) return j({ orders: [] });
+      if (url.startsWith('/api/admin/veg-history')) return j({ items: [] });
+      if (url.startsWith('/api/admin/trend')) return j({ days: [] });
+      if (url.startsWith('/api/admin/monthly')) {
+        const m = (url.match(/month=(\d{4}-\d{2})/) || [])[1] || '2026-12';
+        return j({ month: m, days: [{ date: m + '-27', orders: 3, revenue: 600 }], orders: 3, revenue: 600, avgServeMin: 4.2, prev: { month: '2026-11', orders: 2, revenue: 400 }, mom: { orders: 50, revenue: 50 } });
+      }
+      if (url.startsWith('/api/admin/item-trend')) return j({ id: 'n02', name: '牛肉麵', date: '2026-12-27', days: trendDays });
+      if (url.startsWith('/api/admin/search')) return j({ q: 'x', items: searchItems });
+      if (url === '/api/admin/menu') return j({ categories: MENU.CATEGORIES, items: MENU.ITEMS.map(i => ({ ...i, custom: false, hidden: false, deleted: false, overridden: false })) });
+      if (url === '/api/admin/audit') return j({ items: [] });
+      return { ok: false, status: 404, json: async () => ({ error: 'nf' }) };
+    };
+    const env = makeEnv(fetchImpl);
+    await tick(); await tick();
+    env.els['admin-pw'] = { value: 'pw12345678' };
+    await env.x.onAct('login-ok', {});
+    await tick(); await tick();
+    ok(calls.some(u => u.includes('/api/admin/monthly?month=2026-12')), '月报纳入管理台并行刷新');
+    let h = env.appEl.innerHTML;
+    ok(h.includes('月報（2026-12）') && h.includes('上月（2026-11）'), '月报标题+上月');
+    ok(h.includes('环比订单 +50%') && h.includes('环比营收 +50%'), '环比百分比');
+    ok(h.includes('平均出餐 <b>4.2</b>'), '月平均出餐');
+    ok(h.includes('2026-12-27') && h.includes('$600'), '月报日明细行');
+    /* 月份查询 */
+    env.els['admin-month'] = { value: '2026-11' };
+    await env.x.onAct('monthly-ok', {});
+    await tick(); await tick();
+    ok(calls.some(u => u.includes('/api/admin/monthly?month=2026-11')) && env.appEl.innerHTML.includes('月報（2026-11）'), '月份查询');
+    env.els['admin-month'] = { value: 'bad' };
+    const nCalls = calls.length;
+    env.x.onAct('monthly-ok', {});
+    ok(calls.length === nCalls && env.toastEl.textContent.includes('请选择月份'), '非法月份拦截');
+    /* 品项趋势 */
+    ok(env.appEl.innerHTML.includes('品項 30 天趨勢') && env.appEl.innerHTML.includes('data-act="item-trend-load"'), '趋势区渲染');
+    env.els['trend-item'] = { value: 'n02' };
+    await env.x.onAct('item-trend-load', {});
+    ok(calls.some(u => u.includes('/api/admin/item-trend?id=n02&date=')), '趋势请求带品项+日期');
+    h = env.appEl.innerHTML;
+    ok(h.includes('品項近30天銷售趨勢') && h.includes('近 30 天 34 份'), '趋势 SVG+合计');
+    ok((env.x.itemTrendSvg(trendDays).match(/<rect/g) || []).length === 30, '趋势 30 柱');
+    ok(env.x.itemTrendSvg(trendDays.map(d => ({ ...d, units: 0, amount: 0 }))).includes('<svg'), '零销量趋势可渲染');
+    /* 订单搜索 */
+    ok(env.appEl.innerHTML.includes('訂單全文搜索') && env.appEl.innerHTML.includes('data-act="search-ok"'), '搜索区渲染');
+    env.els['search-q'] = { value: '搜索乙' };
+    await env.x.onAct('search-ok', {});
+    ok(calls.some(u => u.includes('/api/admin/search?q=' + encodeURIComponent('搜索乙'))), '搜索请求编码');
+    h = env.appEl.innerHTML;
+    ok(h.includes('20261227-009') && h.includes('📝搜索乙') && h.includes('20261227-008') && h.includes('已作废'), '搜索结果含备注+作废标记');
+    ok(env.x.S.searchQ === '搜索乙', '搜索词状态保留');
+    env.els['search-q'] = { value: '' };
+    env.x.onAct('search-ok', {});
+    ok(env.toastEl.textContent.includes('请输入搜索关键字'), '空搜索拦截');
+    /* Enter 快捷搜索 */
+    const before = calls.length;
+    env.els['search-q'] = { id: 'search-q', value: '牛肉麵' };
+    env.handlers.keydown({ key: 'Enter', target: env.els['search-q'] });
+    await tick();
+    ok(calls.length > before && calls[calls.length - 1].includes('/api/admin/search?q=' + encodeURIComponent('牛肉麵')), 'Enter 触发搜索');
+    env.x.onAct('modal-close', {});
   }
 
   console.log(`\n点餐系统无头 UI 测试：${pass} 通过 / ${fail} 失败`);

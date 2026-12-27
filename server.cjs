@@ -16,7 +16,7 @@ const PUBLIC_ORIGIN = process.env.ORDER_PUBLIC_ORIGIN || 'https://order.zzurvana
 const SOURCE = process.env.ORDER_SOURCE || path.join(__dirname, 'index.html');
 const RUNTIME = process.env.ORDER_RUNTIME || path.join(__dirname, 'runtime');
 const SNAPSHOT = path.join(__dirname, 'index.html');
-const VERSION = '1.7.0';
+const VERSION = '1.9.0';
 const VEG_ID = 'v01';
 const VEG_DEFAULT = ITEMS.find(i => i.id === VEG_ID).price;
 
@@ -120,8 +120,9 @@ function readBody(req, limit = 64 * 1024) {
   });
 }
 const ITEM_MAP = new Map(ITEMS.map(i => [i.id, i]));
-/* v1.4.0 有效菜单（基础+自訂-隐藏，套用改价）：每次请求重建，管理台改动即时生效 */
-function effectiveMap() { return new Map(dbm.effectiveItems(db, ITEMS).map(i => [i.id, i])); }
+/* v1.4.0 有效菜单（基础+自訂-隐藏，套用改价）：每次请求重建，管理台改动即时生效；
+ * v1.8.0 给 date 时标记今日售罄（soldOut），计价层据此拒单 */
+function effectiveMap(date = null) { return new Map(dbm.effectiveItems(db, ITEMS, date).map(i => [i.id, i])); }
 
 /* 权威计价：绝不信任客户端价格 */
 function priceLines(rawItems, date, weekday, itemMap) {
@@ -133,6 +134,7 @@ function priceLines(rawItems, date, weekday, itemMap) {
     const it = itemMap.get(String(r.id || ''));
     if (!it) throw new Error('未知品项');
     if (it.weekend && !weekend) throw new Error('六日限定品项今日不供应');
+    if (it.soldOut) throw new Error(it.name + ' 今日已售完');
     let qty = Number(r.qty), weight = 0, spec = '', unitPrice = 0, lineTotal = 0;
     if (it.mode === 'size') {
       spec = r.spec === 'small' ? 'small' : r.spec === 'large' ? 'large' : null;
@@ -171,6 +173,7 @@ function htmlBody() {
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://feedback.zzurvanaes.info; " +
   "style-src 'self' 'unsafe-inline' https://feedback.zzurvanaes.info; " +
   "connect-src 'self' https://feedback.zzurvanaes.info; img-src 'self' data:; " +
+  "media-src 'self' blob:; " +
   "frame-src https://feedback.zzurvanaes.info; base-uri 'self'; form-action 'self'";
 const SEC_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -224,6 +227,44 @@ function audit(action, detail, ip) {
 }
 function mustChange() { return dbm.getSetting(db, 'pw_changed') !== '1'; }
 
+/* ── v1.8.0 厨房语音播报：MOSS 代理（tarot 同款），文本永远服务端派生，绝不收客户端文本 ── */
+const MOSS_URL = process.env.ORDER_MOSS_URL || 'http://127.0.0.1:8801';
+const VOICE_MAX_CHARS = 500;
+const TTS_TIMEOUT_MS = 180000;
+const VOICE_COOLDOWN_MS = 5000;
+const TTS_CACHE_MAX = 60, TTS_CACHE_BYTES = 64 * 1024 * 1024;
+const ttsCooldown = new Map();
+const ttsCache = new Map(); /* sha1(text) -> wav Buffer，FIFO 60 条 / 64MiB */
+let ttsCacheBytes = 0, ttsBusy = false;
+function orderVoiceText(st) {
+  const parts = st.items.map(i => i.name +
+    (i.spec === 'large' ? '大碗' : i.spec === 'small' ? '小碗' : '') +
+    (i.spec === 'weight' ? i.weight + '兩' : '') + ' ' + i.qty + '份');
+  return '新訂單 ' + st.no.slice(-3) + ' 號' + (st.table ? '，桌號 ' + st.table : '') + '：' + parts.join('，') + '。';
+}
+function ttsRequest(text) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify({ text });
+    const r2 = http.request(new URL('/tts', MOSS_URL), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+    }, r => {
+      if (r.statusCode !== 200) { r.resume(); reject(new Error('tts status ' + r.statusCode)); return; }
+      const chunks = []; let size = 0;
+      r.on('data', c => {
+        size += c.length;
+        if (size > 16 * 1024 * 1024) { r2.destroy(); reject(new Error('tts too large')); return; }
+        chunks.push(c);
+      });
+      r.on('end', () => resolve(Buffer.concat(chunks)));
+      r.on('error', reject);
+    });
+    r2.setTimeout(TTS_TIMEOUT_MS, () => { r2.destroy(); reject(new Error('tts timeout')); });
+    r2.on('error', reject);
+    r2.end(data);
+  });
+}
+
 /* ── v1.6.0 PWA 静态白名单（绝不路径拼接，防穿越） ── */
 const PWA_DIR = path.join(__dirname, 'pwa');
 const PWA_FILES = {
@@ -252,10 +293,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/menu' && req.method === 'GET') {
       const n = now();
+      const biz = dbm.bizConfig(db);
       json(res, 200, {
-        shop: SHOP, version: MENU_VERSION, categories: CATEGORIES, items: dbm.effectiveItems(db, ITEMS),
+        shop: SHOP, version: MENU_VERSION, categories: CATEGORIES, items: dbm.effectiveItems(db, ITEMS, n.date),
         today: n.date, weekday: n.weekday, weekend: n.weekday === 0 || n.weekday === 6,
         vegPrice: dbm.priceFor(db, VEG_ID, n.date, VEG_DEFAULT),
+        biz: { ...biz, openNow: dbm.bizOpenNow(biz) },
       });
       return;
     }
@@ -287,17 +330,49 @@ const server = http.createServer(async (req, res) => {
       if (!st) { json(res, 404, { error: '查无此单（或已作废）' }); return; }
       json(res, 200, st); return;
     }
+    /* v1.8.0 厨房语音播报（公开）：文本由订单服务端派生，MOSS 缓存/冷却/忙碌锁 */
+    if (p === '/api/order-voice' && req.method === 'GET') {
+      const no = u.searchParams.get('no') || '';
+      if (!/^\d{8}-\d{3}$/.test(no)) { json(res, 400, { error: '单号格式错误' }); return; }
+      const st = dbm.orderStatus(db, no);
+      if (!st) { json(res, 404, { error: '查无此单（或已作废）' }); return; }
+      const text = orderVoiceText(st).slice(0, VOICE_MAX_CHARS);
+      const key = crypto.createHash('sha1').update(text).digest('hex');
+      const hit = ttsCache.get(key);
+      if (hit) { send(res, 200, hit, { 'Content-Type': 'audio/wav' }); return; }
+      const last = ttsCooldown.get(ip) || 0;
+      if (Date.now() - last < VOICE_COOLDOWN_MS) { json(res, 429, { error: '语音请求过于频繁，请稍候' }); return; }
+      if (ttsBusy) { json(res, 429, { error: '语音忙碌中，请稍候' }); return; }
+      ttsCooldown.set(ip, Date.now()); ttsBusy = true;
+      try {
+        const wav = await ttsRequest(text);
+        ttsCache.set(key, wav); ttsCacheBytes += wav.length;
+        while (ttsCache.size > TTS_CACHE_MAX || ttsCacheBytes > TTS_CACHE_BYTES) {
+          const k0 = ttsCache.keys().next().value;
+          ttsCacheBytes -= ttsCache.get(k0).length; ttsCache.delete(k0);
+        }
+        send(res, 200, wav, { 'Content-Type': 'audio/wav' });
+      } catch { json(res, 503, { error: 'tts_unavailable' }); }
+      finally { ttsBusy = false; }
+      return;
+    }
     if (p === '/api/order' && req.method === 'POST') {
       if (rateLimited(ip)) { json(res, 429, { error: '点单过于频繁，请稍候' }); return; }
+      /* v1.9.0 营业时间：休息中暂停下单（到点自动开放，无需重启） */
+      const biz = dbm.bizConfig(db);
+      if (!dbm.bizOpenNow(biz)) { json(res, 400, { error: `目前休息中（營業時間 ${biz.open}–${biz.close}），暫停下單` }); return; }
       const body = await readBody(req);
       const n = now();
       let priced;
-      try { priced = priceLines(body.items, n.date, n.weekday, effectiveMap()); }
+      try { priced = priceLines(body.items, n.date, n.weekday, effectiveMap(n.date)); }
       catch (e) { json(res, 400, { error: e.message }); return; }
       const note = String(body.note || '').slice(0, 200);
-      const { id, no } = dbm.createOrder(db, { date: n.date, nowIso: n.iso, lines: priced.lines, total: priced.total, note, ip });
+      /* v1.8.0 内用桌号（选填，≤8 字） */
+      const table = String(body.table || '').trim().slice(0, 8);
+      const { id, no } = dbm.createOrder(db, { date: n.date, nowIso: n.iso, lines: priced.lines, total: priced.total, note, ip, tableNo: table });
       broadcastBoard();
-      json(res, 200, { ok: true, id, no, total: priced.total, lines: priced.lines, date: n.date });
+      const st = dbm.orderStatus(db, no);
+      json(res, 200, { ok: true, id, no, total: priced.total, lines: priced.lines, date: n.date, table, ahead: st ? st.ahead : 0, etaMin: st ? st.etaMin : null });
       return;
     }
 
@@ -339,7 +414,17 @@ const server = http.createServer(async (req, res) => {
       }
       /* ── v1.4.0 菜单管理：改价 / 隐藏 / 新增 / 软删 / 恢复 ── */
       if (p === '/api/admin/menu' && req.method === 'GET') {
-        json(res, 200, { categories: CATEGORIES, items: dbm.adminMenu(db, ITEMS) }); return;
+        json(res, 200, { categories: CATEGORIES, items: dbm.adminMenu(db, ITEMS, n.date) }); return;
+      }
+      /* v1.8.0 今日售罄：按日期键，跨日自动恢复；区别于永久隐藏 */
+      if (p === '/api/admin/soldout' && req.method === 'POST') {
+        const body = await readBody(req);
+        const it = dbm.adminMenu(db, ITEMS, n.date).find(i => i.id === String(body.id || '') && !i.deleted);
+        if (!it) { json(res, 404, { error: '品项不存在' }); return; }
+        const on = body.soldout !== false;
+        dbm.setSoldout(db, it.id, n.date, on, n.iso);
+        audit(on ? '今日售罄' : '恢復供應', it.name, ip);
+        json(res, 200, { ok: true, id: it.id, soldout: on, date: n.date }); return;
       }
       if (p === '/api/admin/menu/price' && req.method === 'POST') {
         const body = await readBody(req);
@@ -411,12 +496,43 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/admin/trend' && req.method === 'GET') {
         json(res, 200, { date, days: dbm.trendOn(db, date) }); return;
       }
+      /* ── v1.9.0 月报 / 品项趋势 / 订单搜索 / 营业时间 ── */
+      if (p === '/api/admin/monthly' && req.method === 'GET') {
+        const month = /^\d{4}-\d{2}$/.test(u.searchParams.get('month') || '') ? u.searchParams.get('month') : n.date.slice(0, 7);
+        json(res, 200, dbm.monthlyOn(db, month)); return;
+      }
+      if (p === '/api/admin/item-trend' && req.method === 'GET') {
+        const id = String(u.searchParams.get('id') || '');
+        const it = dbm.adminMenu(db, ITEMS).find(i => i.id === id && !i.deleted);
+        if (!it) { json(res, 404, { error: '品项不存在' }); return; }
+        json(res, 200, { id, name: it.name, date, days: dbm.itemTrendOn(db, id, date, 30) }); return;
+      }
+      if (p === '/api/admin/search' && req.method === 'GET') {
+        const q = String(u.searchParams.get('q') || '').trim();
+        if (!q || q.length > 40) { json(res, 400, { error: '搜索词须 1..40 字' }); return; }
+        json(res, 200, { q, items: dbm.searchOrders(db, q, 50) }); return;
+      }
+      if (p === '/api/admin/biz' && req.method === 'POST') {
+        const body = await readBody(req);
+        const enabled = !!body.enabled;
+        const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
+        const open = String(body.open || ''), close = String(body.close || '');
+        if (enabled && (!hm.test(open) || !hm.test(close) || open >= close)) {
+          json(res, 400, { error: '營業時間須為 HH:MM 且開始早於結束（不跨夜）' }); return;
+        }
+        dbm.setSetting(db, 'biz_enabled', enabled ? '1' : '0');
+        if (hm.test(open)) dbm.setSetting(db, 'biz_open', open);
+        if (hm.test(close)) dbm.setSetting(db, 'biz_close', close);
+        const cfg = dbm.bizConfig(db);
+        audit('營業時間', enabled ? `啟用 ${cfg.open}–${cfg.close}` : '停用（全天可點）', ip);
+        json(res, 200, { ok: true, ...cfg, openNow: dbm.bizOpenNow(cfg) }); return;
+      }
       if (p === '/api/admin/export-orders' && req.method === 'GET') {
         const orders = dbm.ordersOn(db, date);
-        const rows = [['单号', '建立时间', '品项明细', '备注', '金额', '状态', '出餐时间'],
+        const rows = [['单号', '建立时间', '品项明细', '桌号', '备注', '金额', '状态', '出餐时间'],
           ...orders.map(o => [o.no, o.created_at,
             o.items.map(i => i.name + (i.spec === 'large' ? '(大)' : i.spec === 'small' ? '(小)' : i.spec === 'weight' ? '(' + i.weight + '兩)' : '') + '×' + i.qty).join('、'),
-            o.note || '', o.total,
+            o.table_no || '', o.note || '', o.total,
             o.status === 'void' ? '已作废' : o.served_at ? '已出餐' : '待处理',
             o.served_at || ''])];
         const csv = '﻿' + rows.map(r => r.map(csvEscape).join(',')).join('\r\n');

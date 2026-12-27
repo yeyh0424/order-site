@@ -4,6 +4,8 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const http = require('node:http');
+const { DatabaseSync } = require('node:sqlite');
 
 const PORT = 8821;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -36,8 +38,22 @@ async function waitUp() {
 }
 
 (async () => {
+  /* v1.8.0  mock MOSS TTS（8823）：回声文本进 wav 体，可切换故障 */
+  let ttsFail = false, ttsHits = 0, lastTtsText = '';
+  const ttsSrv = http.createServer((rq, rs) => {
+    ttsHits++;
+    if (ttsFail) { rs.destroy(); return; }
+    let b = '';
+    rq.on('data', c => b += c);
+    rq.on('end', () => {
+      try { lastTtsText = JSON.parse(b).text || ''; } catch { lastTtsText = ''; }
+      rs.writeHead(200, { 'Content-Type': 'audio/wav' });
+      rs.end(Buffer.from('RIFFFAKEWAV' + lastTtsText));
+    });
+  });
+  await new Promise(r => ttsSrv.listen(8823, '127.0.0.1', r));
   const child = spawn(process.execPath, [path.join(DIR, 'server.cjs')], {
-    env: { ...process.env, ORDER_PORT: String(PORT), ORDER_RUNTIME: RT, ORDER_PUBLIC_ORIGIN: '', ORDER_SOURCE: path.join(DIR, 'index.html') },
+    env: { ...process.env, ORDER_PORT: String(PORT), ORDER_RUNTIME: RT, ORDER_PUBLIC_ORIGIN: '', ORDER_SOURCE: path.join(DIR, 'index.html'), ORDER_MOSS_URL: 'http://127.0.0.1:8823' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let srvLog = '';
@@ -347,6 +363,140 @@ async function waitUp() {
     const bd17 = await req('GET', '/api/board');
     ok(!JSON.stringify(bd17.data).includes('"ip"') && !JSON.stringify(bd17.data).includes('audit'), '看板零审计/IP 泄漏');
 
+    /* v1.8.0：今日售罄 / 内用桌号 / 预计等待 / 厨房语音播报（mock MOSS） */
+    const savedSoCookie = cookie; cookie = '';
+    ok((await req('POST', '/api/admin/soldout', { id: 'c03', soldout: true })).status === 401, '未登入售罄 401');
+    cookie = savedSoCookie;
+    ok((await req('POST', '/api/admin/soldout', { id: 'zzz', soldout: true })).status === 404, '售罄未知品项 404');
+    r = await req('POST', '/api/admin/soldout', { id: 'c03', soldout: true });
+    ok(r.status === 200 && r.data.soldout === true && r.data.id === 'c03', '标记 c03 今日售罄');
+    r = await req('GET', '/api/menu');
+    ok(r.data.items.find(i => i.id === 'c03').soldOut === true, '前台 c03 soldOut 标记');
+    ok(r.data.items.length === 42 && r.data.items.every(i => typeof i.soldOut === 'boolean'), '售罄不过滤仍 42 项全带标记');
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] });
+    ok(r.status === 400 && /售完/.test(r.data.error || ''), '售罄品项服务端拒单');
+    r = await req('GET', '/api/admin/menu');
+    ok(r.data.items.find(i => i.id === 'c03').soldOut === true, '管理台售罄标记');
+    ok((await req('POST', '/api/admin/soldout', { id: 'c03', soldout: false })).status === 200, '恢复供应');
+    r = await req('GET', '/api/menu');
+    ok(r.data.items.find(i => i.id === 'c03').soldOut === false, '恢复后 soldOut=false');
+    ok((await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] })).status === 200, '恢复后可点');
+    /* 跨日自动恢复：昨日售罄纪录不影响今日 */
+    {
+      const dbx = new DatabaseSync(path.join(RT, 'order.db'));
+      dbx.prepare("INSERT INTO soldout(date,item_id,sold_at) VALUES('2020-01-01','c03','2020-01-01T00:00:00Z')").run();
+      dbx.close();
+      r = await req('GET', '/api/menu');
+      ok(r.data.items.find(i => i.id === 'c03').soldOut === false, '跨日售罄自动恢复');
+    }
+    /* 桌号 + ETA（先前流程出餐皆已撤销，先出一单建立平均出餐纪录） */
+    r = await req('GET', '/api/board');
+    const noH = r.data.orders.find(o => !o.served).no;
+    ok((await req('POST', '/api/admin/serve', { no: noH, served: true })).status === 200, '建立出餐纪录');
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], table: 'A3', note: '桌号测试' });
+    ok(r.status === 200 && r.data.table === 'A3', '桌号 A3 回显');
+    const noT = r.data.no;
+    ok(typeof r.data.ahead === 'number' && r.data.ahead >= 0, '下单回应 ahead');
+    ok(typeof r.data.etaMin === 'number' && r.data.etaMin >= 1, '有出餐纪录 ETA≥1 分钟');
+    r = await req('GET', '/api/order-status?no=' + noT);
+    ok(r.data.table === 'A3' && r.data.etaMin >= 1, '查单桌号+ETA');
+    r = await req('GET', '/api/board');
+    ok(r.data.orders.find(o => o.no === noT).table === 'A3', '看板桌号');
+    ok(!JSON.stringify(r.data).includes('"ip"'), '看板含桌号仍零 IP');
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], table: '123456789' });
+    const noL = r.data.no;
+    ok(r.data.table === '12345678', '桌号截断 8 字');
+    ok((await req('POST', '/api/admin/serve', { no: noT, served: true })).status === 200, '出餐 noT');
+    r = await req('GET', '/api/order-status?no=' + noT);
+    ok(r.data.served === true && r.data.etaMin === 0 && r.data.ahead === 0, '已出餐 ETA=0');
+    /* 订单级 CSV 桌号列 */
+    r = await req('GET', '/api/admin/export-orders');
+    ok(r.data.includes('桌号') && r.data.includes('A3'), '订单 CSV 桌号列');
+    /* 语音播报：400/404/200 wav/服务端派生文本/缓存命中/冷却 429/故障 503 */
+    ok((await fetch(BASE + '/api/order-voice?no=bad')).status === 400, '语音单号格式 400');
+    ok((await fetch(BASE + '/api/order-voice?no=20990101-001')).status === 404, '语音未知单 404');
+    const vip1 = { 'X-Forwarded-For': '203.0.113.21' };
+    const hits0 = ttsHits;
+    let vr = await fetch(BASE + '/api/order-voice?no=' + noT + '&text=evil', { headers: vip1 });
+    ok(vr.status === 200 && (vr.headers.get('content-type') || '').includes('audio/wav'), '语音 200 audio/wav');
+    const vtxt = Buffer.from(await vr.arrayBuffer()).toString('utf8');
+    ok(vtxt.includes('新訂單') && vtxt.includes('桌號 A3'), '语音文本服务端派生含桌号');
+    ok(!vtxt.includes('evil'), '语音忽略客户端 text 参数');
+    ok(ttsHits === hits0 + 1, '语音上游恰请求一次');
+    vr = await fetch(BASE + '/api/order-voice?no=' + noT, { headers: vip1 });
+    ok(vr.status === 200 && ttsHits === hits0 + 1, '缓存命中不触上游不受冷却');
+    await vr.arrayBuffer();
+    ok((await fetch(BASE + '/api/order-voice?no=' + noL, { headers: vip1 })).status === 429, '同 IP 冷却 429');
+    ttsFail = true;
+    vr = await fetch(BASE + '/api/order-voice?no=' + noL, { headers: { 'X-Forwarded-For': '203.0.113.22' } });
+    ok(vr.status === 503 && (await vr.json()).error === 'tts_unavailable', 'MOSS 故障 503');
+    ttsFail = false;
+    /* 审计 + CSP */
+    r = await req('GET', '/api/admin/audit');
+    ok(r.data.items.some(a => a.action === '今日售罄'), '审计含今日售罄');
+    ok(r.data.items.some(a => a.action === '恢復供應'), '审计含恢復供應');
+    r = await req('GET', '/');
+    ok((r.headers.get('content-security-policy') || '').includes("media-src 'self' blob:"), 'CSP media-src blob');
+
+    /* v1.9.0：月报 / 品项 30 天趋势 / 订单全文搜索 / 营业时间 */
+    r = await req('GET', '/api/health');
+    ok(r.data.version === '1.9.0', 'health 1.9.0');
+    const sip = { 'X-Forwarded-For': '203.0.113.30' };
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 2 }], note: '全文搜尋甲' }, sip);
+    ok(r.status === 200, '搜索测试单下单');
+    const noS = r.data.no, idS = r.data.id;
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }], note: '百分比%符' }, sip);
+    const noPct = r.data.no;
+    const month = new Date().toISOString().slice(0, 7);
+    r = await req('GET', '/api/admin/monthly');
+    ok(r.status === 200 && r.data.month === month && r.data.orders >= 1 && r.data.revenue > 0, '月报本月合计');
+    ok(Array.isArray(r.data.days) && r.data.days.some(d => d.orders >= 1), '月报日明细');
+    ok(r.data.prev && typeof r.data.prev.orders === 'number' && r.data.mom.orders === null, '上月无单环比 null');
+    ok((await req('GET', '/api/admin/monthly?month=bad')).data.month === month, '非法月份回退本月');
+    r = await req('GET', '/api/admin/item-trend?id=c03');
+    ok(r.status === 200 && r.data.days.length === 30 && typeof r.data.name === 'string', '品项趋势 30 天');
+    ok(r.data.days[29].units >= 3 && r.data.days[29].amount > 0, '趋势末日计入今日销量');
+    ok(r.data.days.every(d => typeof d.units === 'number' && typeof d.liang === 'number' && typeof d.amount === 'number'), '趋势字段契约');
+    ok((await req('GET', '/api/admin/item-trend?id=zzz')).status === 404, '趋势未知品项 404');
+    r = await req('GET', '/api/admin/search?q=' + encodeURIComponent('全文搜尋甲'));
+    ok(r.status === 200 && r.data.items.some(o => o.no === noS), '搜索备注');
+    ok((await req('GET', '/api/admin/search?q=' + noS)).data.items.some(o => o.no === noS), '搜索单号');
+    ok((await req('GET', '/api/admin/search?q=' + encodeURIComponent('花干'))).data.items.some(o => o.no === noS), '搜索品项名');
+    r = await req('GET', '/api/admin/search?q=%25');
+    ok(r.status === 200 && r.data.items.some(o => o.no === noPct) && !r.data.items.some(o => o.no === noS), 'LIKE % 转义只命中字面 %');
+    ok((await req('GET', '/api/admin/search?q=')).status === 400, '空搜索 400');
+    ok((await req('GET', '/api/admin/search?q=' + 'x'.repeat(41))).status === 400, '超长搜索 400');
+    ok((await req('POST', '/api/admin/void', { id: idS })).status === 200, '作废搜索测试单');
+    r = await req('GET', '/api/admin/search?q=' + encodeURIComponent('全文搜尋甲'));
+    ok(r.data.items.some(o => o.no === noS && o.status === 'void'), '搜索含作废单');
+    const savedV9Cookie = cookie; cookie = '';
+    ok((await req('GET', '/api/admin/search?q=a')).status === 401, '未登入搜索 401');
+    ok((await req('GET', '/api/admin/monthly')).status === 401, '未登入月报 401');
+    ok((await req('GET', '/api/admin/item-trend?id=c03')).status === 401, '未登入趋势 401');
+    ok((await req('POST', '/api/admin/biz', { enabled: false })).status === 401, '未登入营业时间 401');
+    cookie = savedV9Cookie;
+    /* 营业时间（窗口按当前时刻确定性构造：正午前后各取必开/必关窗口） */
+    ok((await req('POST', '/api/admin/biz', { enabled: true, open: '20:00', close: '11:00' })).status === 400, '开始晚于结束 400');
+    ok((await req('POST', '/api/admin/biz', { enabled: true, open: '25:00', close: '26:00' })).status === 400, '非法时刻 400');
+    r = await req('POST', '/api/admin/biz', { enabled: true, open: '00:00', close: '23:59' });
+    ok(r.status === 200 && r.data.openNow === true, '启用全天窗口');
+    r = await req('GET', '/api/menu');
+    ok(r.data.biz && r.data.biz.enabled === true && r.data.biz.openNow === true, 'menu biz 营业中');
+    ok((await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] }, sip)).status === 200, '窗口内可点');
+    const dNow = new Date();
+    const nowHM = String(dNow.getHours()).padStart(2, '0') + ':' + String(dNow.getMinutes()).padStart(2, '0');
+    const closedWin = nowHM < '12:00' ? ['23:00', '23:30'] : ['00:00', '00:30'];
+    r = await req('POST', '/api/admin/biz', { enabled: true, open: closedWin[0], close: closedWin[1] });
+    ok(r.status === 200 && r.data.openNow === false, '窗口外休息中');
+    r = await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] }, sip);
+    ok(r.status === 400 && /休息中/.test(r.data.error || ''), '休息中拒单');
+    r = await req('GET', '/api/menu');
+    ok(r.data.biz.openNow === false && r.data.biz.open === closedWin[0], 'menu 反映休息中');
+    r = await req('POST', '/api/admin/biz', { enabled: false });
+    ok(r.status === 200 && r.data.openNow === true, '停用恢复全天');
+    ok((await req('POST', '/api/order', { items: [{ id: 'c03', qty: 1 }] }, sip)).status === 200, '停用后可点');
+    ok((await req('GET', '/api/admin/audit')).data.items.some(a => a.action === '營業時間'), '审计含營業時間');
+
     /* CSV 导出（text() 会剥 BOM，验字节） */
     r = await req('GET', '/api/admin/export');
     ok(r.status === 200 && r.data.includes('品项') && r.data.includes('合计'), 'CSV 内容');
@@ -399,6 +549,7 @@ async function waitUp() {
     fail++; console.error('EXCEPTION:', e);
   } finally {
     child.kill();
+    ttsSrv.close();
     await new Promise(r => setTimeout(r, 400));
     try { fs.rmSync(RT, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch {}
   }
